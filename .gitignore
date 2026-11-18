@@ -1,0 +1,17 @@
+# 构建产物（install.ps1 编译出来的启动器与拷贝的脚本）
+WordTick.exe
+WordTick-build/
+
+# 运行时数据（默认写在 %LOCALAPPDATA%\WordTick\，这里兜住 -DataDir 指向仓库内的情况）
+wordlist.json
+wordlist.meta.json
+state.json
+runtime.json
+wordtick.log*
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.swp
