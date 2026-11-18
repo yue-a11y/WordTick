@@ -1,0 +1,43 @@
+# WordTick 暂停验收：从隔离数据目录 / %LOCALAPPDATA%\WordTick 的 wordtick.log 摘录
+# 只保留能定位「暂停 / 恢复 / 换词 / 退出 / 重试」的事件行，完整日志在运行时数据目录。
+
+# 1) 在线暂停 87 秒（20 秒间隔，>4 个间隔），期间 0 条 switch；恢复后按剩余 16.7 秒只换一次
+2026-11-18 16:52:45 INFO  switch -> #26 height
+2026-11-18 16:52:48 INFO  pause at #26 height remaining=16.7s
+2026-11-18 16:54:15 INFO  resume at #26 height remaining=16.7s
+2026-11-18 16:54:32 INFO  switch -> #27 physician
+
+# 2) 离线（有缓存）时暂停：retry / fetch 照常，期间 0 条 switch；恢复后按剩余 4.0 秒换词
+2026-11-18 16:36:47 INFO  pause at #2 cable remaining=4.0s
+2026-11-18 16:36:59 INFO  retry cycle
+2026-11-18 16:36:59 INFO  fetch #2 start: http://127.0.0.1:9/a.json
+2026-11-18 16:36:59 INFO  fetch #2 start: http://127.0.0.1:9/b.json
+2026-11-18 16:36:59 INFO  fetch #2 start: http://127.0.0.1:9/c.json
+2026-11-18 16:37:02 WARN  fetch failed (all sources): 连接被拒绝
+2026-11-18 16:37:32 INFO  retry cycle
+2026-11-18 16:37:53 INFO  resume at #2 cable remaining=4.0s
+2026-11-18 16:37:57 INFO  switch -> #3 towards
+
+# 3) 暂停中退出（Esc）→ 重开：重开后正常出现 switch
+2026-11-18 16:57:47 INFO  pause at #1 invest remaining=11.2s
+2026-11-18 16:57:50 INFO  exit at #1 invest
+2026-11-18 16:58:07 INFO  start pid=14580 data=C:\Users\86135\AppData\Local\WordTick-pause-restart interval=20s next_index=2
+2026-11-18 16:58:07 INFO  words ready from cache: 2832 条，起点 #2 = cable
+2026-11-18 16:58:27 INFO  switch -> #3 towards
+
+# 4) 当前安装版默认数据目录（%LOCALAPPDATA%\WordTick）里的同类链路
+2026-11-18 17:04:29 INFO  switch -> #1075 disk
+2026-11-18 17:04:34 INFO  pause at #1075 disk remaining=54.7s
+2026-11-18 17:04:37 INFO  resume at #1075 disk remaining=54.7s
+2026-11-18 17:05:32 INFO  switch -> #1076 suspicion
+2026-11-18 17:13:26 INFO  pause at #1083 rebel remaining=8.9s
+2026-11-18 17:13:28 INFO  exit at #1083 rebel
+2026-11-18 17:13:43 INFO  start pid=6008 data=C:\Users\86135\AppData\Local\WordTick interval=60s next_index=1084
+2026-11-18 17:13:43 INFO  words ready from cache: 2832 条，起点 #1084 = fluid
+2026-11-18 17:14:43 INFO  switch -> #1085 resume
+
+# 5) 暂停中右键菜单退出 → 重开
+2026-11-18 17:18:03 INFO  pause at #1088 delicate remaining=40.1s
+2026-11-18 17:18:06 INFO  exit at #1088 delicate
+2026-11-18 17:18:22 INFO  start pid=32508 data=C:\Users\86135\AppData\Local\WordTick interval=60s next_index=1089
+2026-11-18 17:18:22 INFO  words ready from cache: 2832 条，起点 #1089 = forehead

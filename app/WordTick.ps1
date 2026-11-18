@@ -183,6 +183,58 @@ $xaml = @'
         </Setter.Value>
       </Setter>
     </Style>
+
+    <!-- 暂停按钮：Focusable=False，点击不会成为键盘焦点；不新增窗口 / 任务栏项 -->
+    <Style x:Key="PauseButton" TargetType="Button">
+      <Setter Property="Foreground" Value="#AFC0D6"/>
+      <Setter Property="Background" Value="#14FFFFFF"/>
+      <Setter Property="BorderBrush" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="FontSize" Value="11.5"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="IsTabStop" Value="False"/>
+      <Setter Property="Padding" Value="8,3"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="bg" CornerRadius="7"
+                    Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}"
+                    Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter Property="Foreground" Value="#FFFFFF"/>
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter Property="Opacity" Value="0.82"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Opacity" Value="0.4"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="PauseButtonActive" TargetType="Button" BasedOn="{StaticResource PauseButton}">
+      <Setter Property="Background" Value="#33F5A524"/>
+      <Setter Property="BorderBrush" Value="#B3F5A524"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Foreground" Value="#FFD9A0"/>
+    </Style>
+
+    <LinearGradientBrush x:Key="ProgressBrushRun" StartPoint="0,0" EndPoint="1,0">
+      <GradientStop Color="#5B8DEF" Offset="0"/>
+      <GradientStop Color="#7CC4FF" Offset="1"/>
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="ProgressBrushPause" StartPoint="0,0" EndPoint="1,0">
+      <GradientStop Color="#F5A524" Offset="0"/>
+      <GradientStop Color="#FFD08A" Offset="1"/>
+    </LinearGradientBrush>
   </Window.Resources>
 
   <Border x:Name="Card" Margin="18" CornerRadius="18" BorderThickness="1"
@@ -205,9 +257,15 @@ $xaml = @'
       </Grid.RowDefinitions>
 
       <DockPanel Grid.Row="0" Margin="0,0,0,12">
-        <Button x:Name="BtnExit" DockPanel.Dock="Right" Content="退出 ✕"
-                Style="{StaticResource MiniButton}" VerticalAlignment="Center"
-                ToolTip="退出 WordTick（右键卡片也有退出菜单）"/>
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+          <Button x:Name="BtnPause" Content="暂停" Width="58" Height="24"
+                  Style="{StaticResource PauseButton}" VerticalAlignment="Center"
+                  IsEnabled="False" Margin="0,0,6,0"
+                  ToolTip="暂停换词（联网重试与状态更新继续；再按一次按剩余时间继续）"/>
+          <Button x:Name="BtnExit" Content="退出 ✕" Width="58" Height="24"
+                  Style="{StaticResource MiniButton}" VerticalAlignment="Center"
+                  ToolTip="退出 WordTick（右键卡片也有退出菜单）"/>
+        </StackPanel>
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
           <Border CornerRadius="4" Background="#1F5B8DEF" Padding="5,2" VerticalAlignment="Center">
             <TextBlock Text="CET-4" FontSize="10.5" FontWeight="Bold" Foreground="#9DC0FF" FontFamily="Segoe UI"/>
@@ -240,20 +298,19 @@ $xaml = @'
           <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
         <DockPanel Grid.Row="0">
+          <Border x:Name="PauseBadge" DockPanel.Dock="Left" CornerRadius="4"
+                  Background="#33F5A524" Padding="5,1" Margin="0,0,8,0"
+                  VerticalAlignment="Center" Visibility="Collapsed">
+            <TextBlock Text="已暂停" FontSize="10" Foreground="#FFD9A0" FontFamily="Segoe UI"/>
+          </Border>
           <TextBlock x:Name="CountdownText" DockPanel.Dock="Right" Text="" FontSize="10.5"
                      Foreground="#7689A3" FontFamily="Segoe UI"/>
           <TextBlock x:Name="MetaText" Text="" FontSize="10.5" Foreground="#7689A3" FontFamily="Segoe UI"/>
         </DockPanel>
         <Border x:Name="ProgressTrack" Grid.Row="1" Height="3" CornerRadius="2"
                 Background="#1FFFFFFF" Margin="0,7,0,0">
-          <Border x:Name="ProgressFill" HorizontalAlignment="Left" CornerRadius="2" Width="0">
-            <Border.Background>
-              <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
-                <GradientStop Color="#5B8DEF" Offset="0"/>
-                <GradientStop Color="#7CC4FF" Offset="1"/>
-              </LinearGradientBrush>
-            </Border.Background>
-          </Border>
+          <Border x:Name="ProgressFill" HorizontalAlignment="Left" CornerRadius="2" Width="0"
+                  Background="{StaticResource ProgressBrushRun}"/>
         </Border>
       </Grid>
 
@@ -269,7 +326,7 @@ $xaml = @'
 
 $script:win = [Windows.Markup.XamlReader]::Parse($xaml)
 $script:ui  = @{}
-foreach ($name in @('Card','BtnExit','StatusDot','StatusText','Banner','BannerText',
+foreach ($name in @('Card','BtnPause','BtnExit','PauseBadge','StatusDot','StatusText','Banner','BannerText',
                     'WordText','PhoneticText','TranslationText','MetaText','CountdownText',
                     'ProgressTrack','ProgressFill')) {
     $script:ui[$name] = $script:win.FindName($name)
@@ -301,6 +358,9 @@ $script:lastTickSec  = -1
 $script:runtimeDirty = $false
 $script:lastRect     = ''
 $script:lastRuntimeWrite = [DateTimeOffset]::MinValue
+# 暂停只作用于「换词」这一层，仅存内存：不写 state.json / runtime.json，重启即恢复换词
+$script:paused       = $false
+$script:pauseRemain  = [TimeSpan]::Zero
 
 # ---------------------------------------------------------------- 界面更新
 function Set-Fade([System.Windows.UIElement]$Element) {
@@ -312,6 +372,60 @@ function Set-Fade([System.Windows.UIElement]$Element) {
         $anim.Duration = New-Object System.Windows.Duration ([TimeSpan]::FromMilliseconds(240))
         $Element.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $anim)
     } catch { }
+}
+
+function New-Brush([string]$Hex) {
+    return [System.Windows.Media.BrushConverter]::new().ConvertFromString($Hex)
+}
+
+# 暂停时只改视觉：琥珀色徽标 / 进度条 / 边框 / 「▶ 继续」按钮；状态点与横幅仍由网络状态独立更新
+function Set-PauseUi {
+    if ($script:paused) {
+        $script:ui.BtnPause.Style = $script:win.FindResource('PauseButtonActive')
+        $script:ui.BtnPause.Content = '▶ 继续'
+        $script:ui.BtnPause.ToolTip = '继续换词：按暂停时剩余的时间接着走'
+        $script:ui.PauseBadge.Visibility = 'Visible'
+        $script:ui.Card.BorderBrush = New-Brush '#66F5A524'
+        $script:ui.CountdownText.Foreground = New-Brush '#F5C06B'
+        $script:ui.ProgressFill.Background = $script:win.FindResource('ProgressBrushPause')
+    } else {
+        $script:ui.BtnPause.Style = $script:win.FindResource('PauseButton')
+        $script:ui.BtnPause.Content = '暂停'
+        $script:ui.BtnPause.ToolTip = '暂停换词（联网重试与状态更新继续；再按一次按剩余时间继续）'
+        $script:ui.PauseBadge.Visibility = 'Collapsed'
+        $script:ui.Card.BorderBrush = New-Brush '#26FFFFFF'
+        $script:ui.CountdownText.Foreground = New-Brush '#7689A3'
+        $script:ui.ProgressFill.Background = $script:win.FindResource('ProgressBrushRun')
+    }
+}
+
+# 暂停 / 恢复：只冻结换词定时，不动网络、状态点、缓存与进度写入
+function Toggle-Pause {
+    if (-not $script:showing) {
+        Add-Log 'INFO' 'pause ignored: no word shown yet'
+        return
+    }
+    $now = [DateTimeOffset]::UtcNow
+    if ($script:paused) {
+        # 关键：用暂停时存下的剩余时间重新起算，而不是重新给一个完整间隔
+        $script:due = $now.Add($script:pauseRemain)
+        $script:paused = $false
+        $script:lastTickSec = -1
+        Set-PauseUi
+        Update-Countdown $now
+        Save-Runtime
+        Add-Log 'INFO' ("resume at #{0} {1} remaining={2:0.0}s" -f $script:idx, $script:lastWord, $script:pauseRemain.TotalSeconds)
+    } else {
+        $remain = $script:due - $now
+        if ($remain.TotalMilliseconds -lt 0) { $remain = [TimeSpan]::Zero }
+        $script:pauseRemain = $remain
+        $script:paused = $true
+        $script:lastTickSec = -1
+        Set-PauseUi
+        Update-Countdown $now
+        Save-Runtime
+        Add-Log 'INFO' ("pause at #{0} {1} remaining={2:0.0}s" -f $script:idx, $script:lastWord, $remain.TotalSeconds)
+    }
 }
 
 function Set-Status {
@@ -367,6 +481,7 @@ function Show-Placeholder {
     $script:ui.MetaText.Text = ''
     $script:ui.CountdownText.Text = ''
     $script:ui.ProgressFill.Width = 0
+    $script:ui.BtnPause.IsEnabled = $false
     Set-Fade $script:ui.WordText
 }
 
@@ -398,6 +513,7 @@ function Show-Word {
     $script:lastWord = $word
     $script:showing = $true
     $script:stateNext = $script:idx + 1
+    $script:ui.BtnPause.IsEnabled = $true
     Save-State
     Save-Runtime
     Set-Fade $script:ui.WordText
@@ -407,11 +523,19 @@ function Show-Word {
 function Update-Countdown {
     param([DateTimeOffset]$Now)
     if (-not $script:showing) { return }
-    $remain = [int][Math]::Ceiling(($script:due - $Now).TotalSeconds)
+    if ($script:paused) {
+        $remain = [int][Math]::Ceiling($script:pauseRemain.TotalSeconds)
+    } else {
+        $remain = [int][Math]::Ceiling(($script:due - $Now).TotalSeconds)
+    }
     if ($remain -lt 0) { $remain = 0 }
     if ($remain -ne $script:lastTickSec) {
         $script:lastTickSec = $remain
-        $script:ui.CountdownText.Text = '{0}s 后换词' -f $remain
+        if ($script:paused) {
+            $script:ui.CountdownText.Text = '已暂停 · 剩 {0}s' -f $remain
+        } else {
+            $script:ui.CountdownText.Text = '{0}s 后换词' -f $remain
+        }
         $frac = [double]$remain / [double]$IntervalSeconds
         if ($frac -lt 0) { $frac = 0 }
         if ($frac -gt 1) { $frac = 1 }
@@ -676,6 +800,9 @@ $work = [System.Windows.SystemParameters]::WorkArea
 $script:win.Left = [Math]::Max($work.Left, $work.Right - 382)
 $script:win.Top = $work.Top + 2
 
+$script:ui.BtnPause.Add_Click({
+    try { Toggle-Pause } catch { Add-Log 'ERROR' ("pause toggle: {0}" -f $_.Exception.Message) }
+})
 $script:ui.BtnExit.Add_Click({ $script:win.Close() })
 if ($script:ui.MenuExit) { $script:ui.MenuExit.Add_Click({ $script:win.Close() }) }
 $script:ui.Card.Add_MouseLeftButtonDown({
@@ -724,8 +851,8 @@ $script:timer.Add_Tick({
             Start-Requests
         }
 
-        # 2) 换词：按墙钟判断，窗口不在前台也照常
-        if ($script:showing -and $now -ge $script:due) {
+        # 2) 换词：按墙钟判断，窗口不在前台也照常；暂停时这一层冻结（网络/状态更新仍在上面照常跑）
+        if (-not $script:paused -and $script:showing -and $now -ge $script:due) {
             Show-Word ($script:idx + 1)
             $script:due = $now.AddSeconds($IntervalSeconds)
             Add-Log 'INFO' ("switch -> #{0} {1}" -f $script:idx, $script:lastWord)

@@ -1,5 +1,5 @@
 ﻿param(
-    [ValidateSet('rect', 'shot', 'drag', 'click', 'move', 'exit')] [string]$Action = 'rect',
+    [ValidateSet('rect', 'shot', 'drag', 'click', 'move', 'exit', 'pause')] [string]$Action = 'rect',
     [long]$Hwnd = 0,
     [int]$X = 0, [int]$Y = 0, [int]$X2 = 0, [int]$Y2 = 0,
     [string]$Out = "$env:TEMP\wordtick-shot.png",
@@ -98,6 +98,19 @@ switch ($Action) {
         Start-Sleep -Milliseconds 90
         [Wt]::mouse_event([Wt]::LEFTUP, 0, 0, 0, [IntPtr]::Zero)
         "clicked exit at $cx,$cy (window $($rect.L),$($rect.T))"
+    }
+    'pause' {
+        # 「暂停 / ▶ 继续」按钮在「退出 ✕」左边：窗口 380 DIP 宽，右内边距 36、退出 58、间距 6、暂停 58
+        # 按钮中心 x = 380 - 36 - 58 - 6 - 29 = 251 DIP；y = 上内边距 32 + 按钮高 24/2 = 44 DIP
+        $scale = ($rect.R - $rect.L) / 380.0
+        $cx = [int]($rect.L + 251.0 * $scale)
+        $cy = [int]($rect.T + 44.0 * $scale)
+        [void][Wt]::SetCursorPos($cx, $cy)
+        Start-Sleep -Milliseconds 150
+        [Wt]::mouse_event([Wt]::LEFTDOWN, 0, 0, 0, [IntPtr]::Zero)
+        Start-Sleep -Milliseconds 90
+        [Wt]::mouse_event([Wt]::LEFTUP, 0, 0, 0, [IntPtr]::Zero)
+        "clicked pause at $cx,$cy (window $($rect.L),$($rect.T), scale $scale)"
     }
     'drag' {
         [void][Wt]::SetCursorPos($X, $Y)
