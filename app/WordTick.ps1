@@ -23,6 +23,22 @@ Add-Type -AssemblyName PresentationCore
 Add-Type -AssemblyName WindowsBase
 Add-Type -AssemblyName System.Net.Http
 Add-Type -AssemblyName System.IO.Compression
+# 查词响应里偶有 seeAlso / seealso 这种仅大小写不同的键，PowerShell 5.1 的
+# ConvertFrom-Json 会直接报“重复键”；JavaScriptSerializer 按大小写敏感解析，能读。
+Add-Type -AssemblyName System.Web.Extensions
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class WtNative {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct POINT { public int X; public int Y; }
+    [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
+    [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int index);
+    [DllImport("user32.dll")] public static extern int SetWindowLong(IntPtr h, int index, int value);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+}
+'@
 [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
 
 if ($IntervalSeconds -lt 2) { $IntervalSeconds = 2 }
@@ -227,6 +243,47 @@ $xaml = @'
       <Setter Property="Foreground" Value="#FFD9A0"/>
     </Style>
 
+    <!-- 搜索结果行：与卡片同一套白色半透明叠加，Focusable=False 不抢输入框焦点 -->
+    <Style x:Key="SearchRow" TargetType="Button">
+      <Setter Property="Foreground" Value="#D3DEEC"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="FontSize" Value="11.5"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="IsTabStop" Value="False"/>
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="Padding" Value="6,4"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="bg" CornerRadius="5" Background="{TemplateBinding Background}"
+                    Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="bg" Property="Background" Value="#1FFFFFFF"/>
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="bg" Property="Background" Value="#33FFFFFF"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <!-- 新控件图标：全部 XAML 矢量；颜色绑定 Button.Foreground，hover/pressed/disabled 与 PauseButton 同源 -->
+    <!-- 放大镜 = 圆环 + 一条 45° 斜向手柄 -->
+    <GeometryGroup x:Key="IconSearch">
+      <EllipseGeometry Center="4.8,4.8" RadiusX="3.3" RadiusY="3.3"/>
+      <LineGeometry StartPoint="7.2,7.2" EndPoint="10.3,10.3"/>
+    </GeometryGroup>
+    <!-- 等边三角形：垂直边边长 10、底边高 8.660；外接框同为 8.66 x 10，互为左右镜像 -->
+    <PathGeometry x:Key="IconPrev" Figures="M 1.67,6 L 10.33,1 L 10.33,11 Z"/>
+    <PathGeometry x:Key="IconNext" Figures="M 10.33,6 L 1.67,1 L 1.67,11 Z"/>
+
     <LinearGradientBrush x:Key="ProgressBrushRun" StartPoint="0,0" EndPoint="1,0">
       <GradientStop Color="#5B8DEF" Offset="0"/>
       <GradientStop Color="#7CC4FF" Offset="1"/>
@@ -254,10 +311,22 @@ $xaml = @'
         <RowDefinition Height="Auto"/>
         <RowDefinition Height="Auto"/>
         <RowDefinition Height="Auto"/>
+        <RowDefinition Height="Auto"/>
       </Grid.RowDefinitions>
 
       <DockPanel Grid.Row="0" Margin="0,0,0,12">
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+          <Button x:Name="BtnSearch" Width="24" Height="24" Padding="0" Margin="0,0,4,0"
+                  Style="{StaticResource PauseButton}" VerticalAlignment="Center"
+                  IsEnabled="False" AutomationProperties.Name="搜索"
+                  AutomationProperties.AutomationId="BtnSearch"
+                  ToolTip="搜索单词（先查本地四级词表，表里没有再联网；Esc 或再点一次收起）">
+            <Canvas Width="12" Height="12" HorizontalAlignment="Center" VerticalAlignment="Center">
+              <Path Data="{StaticResource IconSearch}"
+                    Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                    StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+            </Canvas>
+          </Button>
           <Button x:Name="BtnPause" Content="暂停" Width="58" Height="24"
                   Style="{StaticResource PauseButton}" VerticalAlignment="Center"
                   IsEnabled="False" Margin="0,0,6,0"
@@ -283,16 +352,51 @@ $xaml = @'
                    TextWrapping="Wrap" LineHeight="16"/>
       </Border>
 
-      <StackPanel Grid.Row="2">
+      <!-- 搜索区：平时整行 Collapsed，点放大镜才展开；不新增窗口 / 进程 -->
+      <Border x:Name="SearchPanel" Grid.Row="2" Visibility="Collapsed" Margin="0,0,0,12"
+              Background="#14FFFFFF" BorderBrush="#26FFFFFF" BorderThickness="1"
+              CornerRadius="8" Padding="8,6" Cursor="Arrow">
+        <StackPanel>
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto"/>
+              <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <Canvas Width="14" Height="14" Margin="2,0,7,0" VerticalAlignment="Center">
+              <Path Data="{StaticResource IconSearch}" Stroke="#8CA2C0" StrokeThickness="1.6"
+                    StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+            </Canvas>
+            <TextBox x:Name="SearchBox" Grid.Column="1" Height="26" Padding="7,3"
+                     FontSize="12.5" FontFamily="Microsoft YaHei UI"
+                     Foreground="#F2F6FF" Background="#1FFFFFFF" BorderBrush="Transparent"
+                     BorderThickness="0" CaretBrush="#F2F6FF" SelectionBrush="#665B8DEF"
+                     VerticalContentAlignment="Center" Cursor="IBeam"
+                     AutomationProperties.Name="搜索词"
+                     AutomationProperties.AutomationId="SearchBox"
+                     ToolTip="输入英文单词，按 Enter 查询；输入过程不联网，表里没有再联网"/>
+          </Grid>
+          <ScrollViewer x:Name="SearchScroll" MaxHeight="150" Margin="0,6,0,0"
+                        VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel x:Name="SearchResults"/>
+          </ScrollViewer>
+          <TextBlock x:Name="SearchHint" Text="" FontSize="10.5" Foreground="#7689A3"
+                     Margin="1,6,0,0" TextWrapping="Wrap"/>
+        </StackPanel>
+      </Border>
+
+      <StackPanel Grid.Row="3">
         <TextBlock x:Name="WordText" Text="—" FontSize="34" FontWeight="SemiBold"
-                   Foreground="#F2F6FF" FontFamily="Segoe UI"/>
+                   Foreground="#F2F6FF" FontFamily="Segoe UI"
+                   AutomationProperties.AutomationId="WordText"/>
         <TextBlock x:Name="PhoneticText" Text="" FontSize="12.5" Foreground="#8CA2C0"
-                   Margin="2,3,0,0" FontFamily="Segoe UI"/>
+                   Margin="2,3,0,0" FontFamily="Segoe UI"
+                   AutomationProperties.AutomationId="PhoneticText"/>
         <TextBlock x:Name="TranslationText" Text="" FontSize="13.5" Foreground="#D3DEEC"
-                   TextWrapping="Wrap" Margin="0,9,0,0" LineHeight="20"/>
+                   TextWrapping="Wrap" Margin="0,9,0,0" LineHeight="20"
+                   AutomationProperties.AutomationId="TranslationText"/>
       </StackPanel>
 
-      <Grid Grid.Row="3" Margin="0,14,0,0">
+      <Grid Grid.Row="4" Margin="0,14,0,0">
         <Grid.RowDefinitions>
           <RowDefinition Height="Auto"/>
           <RowDefinition Height="Auto"/>
@@ -303,9 +407,35 @@ $xaml = @'
                   VerticalAlignment="Center" Visibility="Collapsed">
             <TextBlock Text="已暂停" FontSize="10" Foreground="#FFD9A0" FontFamily="Segoe UI"/>
           </Border>
-          <TextBlock x:Name="CountdownText" DockPanel.Dock="Right" Text="" FontSize="10.5"
-                     Foreground="#7689A3" FontFamily="Segoe UI"/>
-          <TextBlock x:Name="MetaText" Text="" FontSize="10.5" Foreground="#7689A3" FontFamily="Segoe UI"/>
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+            <Button x:Name="BtnPrev" Width="22" Height="22" Padding="0" Margin="0,0,3,0"
+                    Style="{StaticResource PauseButton}" VerticalAlignment="Center"
+                    IsEnabled="False" AutomationProperties.Name="上一个"
+                    AutomationProperties.AutomationId="BtnPrev"
+                    ToolTip="上一个词（按词表长度循环；倒计时从点击时刻重算）">
+              <Canvas Width="12" Height="12" HorizontalAlignment="Center" VerticalAlignment="Center">
+                <Path Data="{StaticResource IconPrev}"
+                      Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+              </Canvas>
+            </Button>
+            <Button x:Name="BtnNext" Width="22" Height="22" Padding="0" Margin="0,0,8,0"
+                    Style="{StaticResource PauseButton}" VerticalAlignment="Center"
+                    IsEnabled="False" AutomationProperties.Name="下一个"
+                    AutomationProperties.AutomationId="BtnNext"
+                    ToolTip="下一个词（按词表长度循环；倒计时从点击时刻重算）">
+              <Canvas Width="12" Height="12" HorizontalAlignment="Center" VerticalAlignment="Center">
+                <Path Data="{StaticResource IconNext}"
+                      Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+              </Canvas>
+            </Button>
+            <TextBlock x:Name="CountdownText" Text="" FontSize="10.5"
+                       Foreground="#7689A3" FontFamily="Segoe UI" VerticalAlignment="Center"
+                       AutomationProperties.AutomationId="CountdownText"/>
+          </StackPanel>
+          <TextBlock x:Name="MetaText" Text="" FontSize="10.5" Foreground="#7689A3"
+                     FontFamily="Segoe UI" VerticalAlignment="Center"
+                     TextTrimming="CharacterEllipsis"
+                     AutomationProperties.AutomationId="MetaText"/>
         </DockPanel>
         <Border x:Name="ProgressTrack" Grid.Row="1" Height="3" CornerRadius="2"
                 Background="#1FFFFFFF" Margin="0,7,0,0">
@@ -316,7 +446,7 @@ $xaml = @'
 
       <Grid.ContextMenu>
         <ContextMenu>
-          <MenuItem x:Name="MenuExit" Header="退出 WordTick"/>
+          <MenuItem x:Name="MenuExit" Header="退出 WordTick" AutomationProperties.AutomationId="MenuExit"/>
         </ContextMenu>
       </Grid.ContextMenu>
     </Grid>
@@ -326,7 +456,9 @@ $xaml = @'
 
 $script:win = [Windows.Markup.XamlReader]::Parse($xaml)
 $script:ui  = @{}
-foreach ($name in @('Card','BtnPause','BtnExit','PauseBadge','StatusDot','StatusText','Banner','BannerText',
+foreach ($name in @('Card','BtnPause','BtnExit','BtnSearch','BtnPrev','BtnNext',
+                    'PauseBadge','StatusDot','StatusText','Banner','BannerText',
+                    'SearchPanel','SearchBox','SearchResults','SearchScroll','SearchHint',
                     'WordText','PhoneticText','TranslationText','MetaText','CountdownText',
                     'ProgressTrack','ProgressFill')) {
     $script:ui[$name] = $script:win.FindName($name)
@@ -361,6 +493,36 @@ $script:lastRuntimeWrite = [DateTimeOffset]::MinValue
 # 暂停只作用于「换词」这一层，仅存内存：不写 state.json / runtime.json，重启即恢复换词
 $script:paused       = $false
 $script:pauseRemain  = [TimeSpan]::Zero
+# 搜索：输入阶段只过滤内存里的 $script:words（零请求）；按 Enter 才查词。
+$script:searchOpen   = $false
+$script:searchState  = 'idle'          # idle | local | loading | result | failed
+$script:searchQuery  = ''
+$script:searchError  = ''
+$script:resumeWord   = ''              # state.json 里的 last_word：用于判断上次是否停在手动选中的词
+$script:hadState     = $false
+$script:stateCount    = 0               # state.json.words_count：仅用于一次性迁移旧版索引（2832 -> 3846）
+$script:stateMigrated = $false
+
+# 在线查词：唯一域名 dict.youdao.com（无 API key、无需登录）。
+# dicts 参数只取 ec（中文释义 + 音标），响应比全量 jsonapi 小两个数量级。
+$script:lookupBase   = 'https://dict.youdao.com/jsonapi_s?dicts=%7B%22count%22%3A1%2C%22dicts%22%3A%5B%5B%22ec%22%5D%5D%7D&q='
+$script:lookupTimeoutSec = 12
+$script:lookupSeq    = 0
+$script:lookupCache  = @{}             # word(lower) -> @{ ok; word; phonetic; translation; error; at_utc }
+$script:lookupTask   = $null
+$script:lookupClient = $null
+$script:lookupClock  = $null
+$script:lookupWord   = ''
+$script:lookupId     = 0
+$script:lookupResult = $null
+$script:lookupState  = 'idle'          # idle | loading | result | failed
+
+# 展示中的在线词（不进轮换）：$script:idx / state.next_index 仍指向原来的四级表游标
+$script:onlineWord   = $null
+
+# 顶部 Banner：查词失败优先于词表离线状态，关闭搜索或重试成功后恢复
+$script:statusBanner = $null
+$script:searchBanner = $null
 
 # ---------------------------------------------------------------- 界面更新
 function Set-Fade([System.Windows.UIElement]$Element) {
@@ -376,6 +538,26 @@ function Set-Fade([System.Windows.UIElement]$Element) {
 
 function New-Brush([string]$Hex) {
     return [System.Windows.Media.BrushConverter]::new().ConvertFromString($Hex)
+}
+
+# WS_EX_NOACTIVATE：按钮点击默认不抢前台；点输入框 / 卡片其它区域前临时摘掉。
+function Set-NoActivate([bool]$On) {
+    try {
+        $helper = New-Object System.Windows.Interop.WindowInteropHelper($script:win)
+        $h = $helper.Handle
+        if ($h -eq [IntPtr]::Zero) { return }
+        $ex = [WtNative]::GetWindowLong($h, -20)
+        if ($On) { $ex = $ex -bor 0x08000000 } else { $ex = $ex -band (-bnot 0x08000000) }
+        [void][WtNative]::SetWindowLong($h, -20, $ex)
+    } catch { }
+}
+
+# 前台判断以 Win32 前台窗口为准（Topmost / ShowActivated=False 下 Window.IsActive 不可靠）
+function Test-IsForeground {
+    try {
+        $helper = New-Object System.Windows.Interop.WindowInteropHelper($script:win)
+        return ([WtNative]::GetForegroundWindow() -eq $helper.Handle)
+    } catch { return $false }
 }
 
 # 暂停时只改视觉：琥珀色徽标 / 进度条 / 边框 / 「▶ 继续」按钮；状态点与横幅仍由网络状态独立更新
@@ -461,15 +643,52 @@ function Set-Status {
     $script:ui.StatusText.Text = $text
     $script:ui.StatusText.ToolTip = "词表来源（并行请求，先到先用）：`n$SourceUrl`n$MirrorUrl`n$FallbackUrl"
     if ($banner) {
-        $script:ui.Banner.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString($bg)
-        $script:ui.BannerText.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString($fg)
-        $script:ui.BannerText.Text = $banner
-        $script:ui.Banner.Visibility = 'Visible'
+        $script:statusBanner = [pscustomobject]@{ text = $banner; bg = $bg; fg = $fg }
     } else {
-        $script:ui.Banner.Visibility = 'Collapsed'
-        $script:ui.BannerText.Text = ''
+        $script:statusBanner = $null
     }
+    Update-Banner
     Save-Runtime
+}
+
+# 查词失败 Banner 优先显示；词表状态的 30 秒重试不会把它顶掉（下一次 Set-Status 仍走这里）。
+function Update-Banner {
+    $b = $script:searchBanner
+    if (-not $b) { $b = $script:statusBanner }
+    try {
+        if ($b) {
+            $script:ui.Banner.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString($b.bg)
+            $script:ui.BannerText.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString($b.fg)
+            $script:ui.BannerText.Text = [string]$b.text
+            $script:ui.Banner.Visibility = 'Visible'
+        } else {
+            $script:ui.Banner.Visibility = 'Collapsed'
+            $script:ui.BannerText.Text = ''
+        }
+    } catch { }
+}
+
+function Show-SearchFailureBanner([string]$Reason) {
+    $script:searchBanner = [pscustomobject]@{
+        text = '查词失败：{0}。正文保留当前词；点放大镜或再按 Enter 重试。' -f $Reason
+        bg   = '#33F04438'
+        fg   = '#FFD5D2'
+    }
+    Update-Banner
+}
+
+function Clear-SearchFailureBanner {
+    if ($script:searchBanner) {
+        $script:searchBanner = $null
+        Update-Banner
+    }
+}
+
+# 词表未就绪时三个新控件与 BtnPause 同步禁用/启用
+function Set-ControlsEnabled([bool]$Enabled) {
+    foreach ($name in @('BtnPause', 'BtnSearch', 'BtnPrev', 'BtnNext')) {
+        try { $script:ui[$name].IsEnabled = $Enabled } catch { }
+    }
 }
 
 function Show-Placeholder {
@@ -481,13 +700,16 @@ function Show-Placeholder {
     $script:ui.MetaText.Text = ''
     $script:ui.CountdownText.Text = ''
     $script:ui.ProgressFill.Width = 0
-    $script:ui.BtnPause.IsEnabled = $false
+    Set-ControlsEnabled $false
     Set-Fade $script:ui.WordText
 }
 
+# Advance = 自动换词：state.next_index 指向下一个词；
+# 不传 = 手动切换 / 搜索跳转：state.next_index 就是当前词，重开先把这个词续上。
 function Show-Word {
-    param([int]$Index)
+    param([int]$Index, [switch]$Advance)
     if ($script:words.Count -eq 0) { return }
+    $script:onlineWord = $null
     $n = $script:words.Count
     $script:idx = ((($Index % $n) + $n) % $n)
     $item = $script:words[$script:idx]
@@ -512,12 +734,536 @@ function Show-Word {
 
     $script:lastWord = $word
     $script:showing = $true
-    $script:stateNext = $script:idx + 1
-    $script:ui.BtnPause.IsEnabled = $true
+    if ($Advance) { $script:stateNext = $script:idx + 1 } else { $script:stateNext = $script:idx }
+    Set-ControlsEnabled $true
     Save-State
     Save-Runtime
     Set-Fade $script:ui.WordText
     Set-Fade $script:ui.TranslationText
+}
+
+# 自动轮换仍跳过词频前 N 名的超基础词；搜索 / 上一个 / 下一个覆盖完整本地词表。
+function Get-NextRotateIndex([int]$From) {
+    $n = $script:words.Count
+    if ($n -le 0) { return 0 }
+    if ($MinFrequencyRank -le 0) { return ((($From + 1) % $n + $n) % $n) }
+    for ($step = 1; $step -le $n; $step++) {
+        $j = ((($From + $step) % $n) + $n) % $n
+        $rank = 0
+        try { $rank = [int]$script:words[$j].rank } catch { $rank = 0 }
+        if ($rank -le 0 -or $rank -ge $MinFrequencyRank) { return $j }
+    }
+    return ((($From + 1) % $n + $n) % $n)
+}
+
+function Get-FirstRotateIndex {
+    $n = $script:words.Count
+    if ($n -le 0) { return 0 }
+    if ($MinFrequencyRank -le 0) { return 0 }
+    for ($i = 0; $i -lt $n; $i++) {
+        $rank = 0
+        try { $rank = [int]$script:words[$i].rank } catch { $rank = 0 }
+        if ($rank -le 0 -or $rank -ge $MinFrequencyRank) { return $i }
+    }
+    return 0
+}
+
+# 手动切换 / 搜索跳转：词已换好，倒计时从点击时刻重算；暂停状态不变。
+function Goto-Word {
+    param([int]$Index, [string]$Reason = 'manual')
+    if ($script:words.Count -eq 0) { return }
+    Show-Word $Index
+    $now = [DateTimeOffset]::UtcNow
+    if ($script:paused) {
+        $script:pauseRemain = [TimeSpan]::FromSeconds($IntervalSeconds)
+        $script:due = $now.Add($script:pauseRemain)
+    } else {
+        $script:due = $now.AddSeconds($IntervalSeconds)
+    }
+    $script:lastTickSec = -1
+    Update-Countdown $now
+    Save-Runtime
+    Add-Log 'INFO' ("{0} -> #{1} {2} index={3} due={4}s due_at={5}" -f $Reason, $script:idx, $script:lastWord, ($script:idx + 1), $IntervalSeconds, $script:due.ToLocalTime().ToString('HH:mm:ss'))
+}
+
+function Clear-SearchResults {
+    try { $script:ui.SearchResults.Children.Clear() } catch { }
+}
+
+# 从词表里取精确匹配（不区分大小写）；没有返回 -1。输入阶段只走内存比较，不发请求。
+function Find-LocalExactIndex([string]$Word) {
+    if ([string]::IsNullOrWhiteSpace($Word)) { return -1 }
+    for ($i = 0; $i -lt $script:words.Count; $i++) {
+        if ([string]::Equals([string]$script:words[$i].word, $Word, [StringComparison]::OrdinalIgnoreCase)) { return $i }
+    }
+    return -1
+}
+
+# 本地子串命中（英文单词 / 中文释义），只查内存表。
+function Find-LocalHits([string]$Query, [int]$Limit = 40) {
+    $hits = New-Object System.Collections.ArrayList
+    $total = 0
+    $q = $Query.Trim()
+    if (-not $q) { return [pscustomobject]@{ total = 0; hits = @() } }
+    for ($i = 0; $i -lt $script:words.Count; $i++) {
+        $item = $script:words[$i]
+        $w = [string]$item.word
+        $t = [string]$item.translation
+        if ($w.IndexOf($q, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+            $t.IndexOf($q, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            $total++
+            if ($hits.Count -lt $Limit) { [void]$hits.Add($i) }
+        }
+    }
+    return [pscustomobject]@{ total = $total; hits = @($hits) }
+}
+
+function Set-SearchHint([string]$Text) {
+    try { $script:ui.SearchHint.Text = [string]$Text } catch { }
+}
+
+# 结果行：本地结果 Tag=词表下标，在线结果 Tag='online'。Focusable=False 不抢输入框焦点。
+function New-ResultRow {
+    param([string]$Word, [string]$Phonetic, [string]$Translation, $Tag)
+    $row = New-Object System.Windows.Controls.Button
+    $row.Style = $script:win.FindResource('SearchRow')
+    $row.Tag = $Tag
+    try {
+        [System.Windows.Automation.AutomationProperties]::SetName($row, $Word)
+        [System.Windows.Automation.AutomationProperties]::SetAutomationId($row, 'Result-' + $Word)
+    } catch { }
+
+    $grid = New-Object System.Windows.Controls.Grid
+    $c1 = New-Object System.Windows.Controls.ColumnDefinition
+    $c1.Width = [System.Windows.GridLength]::new(92)
+    [void]$grid.ColumnDefinitions.Add($c1)
+    $c2 = New-Object System.Windows.Controls.ColumnDefinition
+    $c2.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
+    [void]$grid.ColumnDefinitions.Add($c2)
+
+    $wordBlock = New-Object System.Windows.Controls.TextBlock
+    $wordBlock.Text = $Word
+    $wordBlock.FontSize = 12
+    $wordBlock.FontFamily = 'Segoe UI'
+    $wordBlock.Foreground = New-Brush '#EAF1FF'
+    $wordBlock.TextTrimming = 'CharacterEllipsis'
+    $wordBlock.VerticalAlignment = 'Center'
+    [System.Windows.Controls.Grid]::SetColumn($wordBlock, 0)
+    [void]$grid.Children.Add($wordBlock)
+
+    $right = New-Object System.Windows.Controls.StackPanel
+    $right.Margin = New-Object System.Windows.Thickness -ArgumentList 8, 0, 0, 0
+    if ($Phonetic) {
+        $ph = New-Object System.Windows.Controls.TextBlock
+        $ph.Text = '/' + $Phonetic + '/'
+        $ph.FontSize = 10.5
+        $ph.Foreground = New-Brush '#7F93AE'
+        $ph.FontFamily = 'Segoe UI'
+        $ph.TextTrimming = 'CharacterEllipsis'
+        [void]$right.Children.Add($ph)
+    }
+    $transBlock = New-Object System.Windows.Controls.TextBlock
+    $transBlock.Text = $Translation
+    $transBlock.FontSize = 11
+    $transBlock.Foreground = New-Brush '#93A4BC'
+    $transBlock.TextTrimming = 'CharacterEllipsis'
+    [void]$right.Children.Add($transBlock)
+    [System.Windows.Controls.Grid]::SetColumn($right, 1)
+    [void]$grid.Children.Add($right)
+
+    $row.Content = $grid
+    $row.Add_Click({
+        param($s, $e)
+        try {
+            if ([string]$s.Tag -eq 'online') { Accept-OnlineWord }
+            else { Accept-LocalWord ([int]$s.Tag) }
+        } catch { Add-Log 'ERROR' ("search click: {0}" -f $_.Exception.Message) }
+    })
+    return $row
+}
+
+# 输入阶段：只过滤本地表，零网络请求；按 Enter 才进入 Submit-Search。
+function Update-SearchResults {
+    if (-not $script:searchOpen) { return }
+    $query = ''
+    try { $query = [string]$script:ui.SearchBox.Text } catch { }
+    Clear-SearchResults
+    $script:searchState = 'idle'
+    $script:searchError = ''
+    $script:lookupResult = $null
+    Clear-SearchFailureBanner
+    if ([string]::IsNullOrWhiteSpace($query)) {
+        Set-SearchHint '输入英文单词，按 Enter 查询：先查本地 3846 条四级词表，表里没有再联网（输入时不发请求）'
+        return
+    }
+    $q = $query.Trim()
+    $r = Find-LocalHits $q 40
+    if ($r.total -eq 0) {
+        if ($q -match '^[A-Za-z][A-Za-z''\-]*$') {
+            Set-SearchHint ('本地词表没有「{0}」；按 Enter 联网查词（dict.youdao.com）' -f $q)
+        } else {
+            Set-SearchHint ('本地词表没有「{0}」；在线查词只支持英文单词' -f $q)
+        }
+        return
+    }
+
+    $script:searchState = 'local'
+    if ($r.total -gt 40) {
+        Set-SearchHint ('本地命中 {0} 条，显示前 40 条（不联网）：Enter 选第一条，或点下面结果' -f $r.total)
+    } else {
+        Set-SearchHint ('本地命中 {0} 条（不联网）：Enter 选第一条，或点下面结果' -f $r.total)
+    }
+    foreach ($i in $r.hits) {
+        $item = $script:words[$i]
+        [void]$script:ui.SearchResults.Children.Add((New-ResultRow ([string]$item.word) ([string]$item.phonetic) ([string]$item.translation) $i))
+    }
+}
+
+# 按 Enter：先本地（精确匹配优先，其次第一条子串命中），本地没有才联网。
+function Submit-Search {
+    if (-not $script:searchOpen) { return }
+    if ($script:searchState -eq 'loading') { return }
+    if ($script:searchState -eq 'result') { Accept-OnlineWord; return }
+    $q = ''
+    try { $q = ([string]$script:ui.SearchBox.Text).Trim() } catch { }
+    if (-not $q) { return }
+    if ($script:searchState -eq 'failed' -and $q -ieq $script:searchQuery) {
+        Add-Log 'INFO' ("search retry word={0}" -f $q)
+        Start-Lookup $q -Force
+        return
+    }
+    $script:searchQuery = $q
+
+    $exact = Find-LocalExactIndex $q
+    if ($exact -ge 0) {
+        Add-Log 'INFO' ("search submit q={0} mode=local index={1}" -f $q, $exact)
+        Accept-LocalWord $exact
+        return
+    }
+    $r = Find-LocalHits $q 1
+    if ($r.total -gt 0) {
+        $idx = [int]$r.hits[0]
+        Add-Log 'INFO' ("search submit q={0} mode=local-first index={1}" -f $q, $idx)
+        Accept-LocalWord $idx
+        return
+    }
+    if ($q.Length -gt 40 -or $q -notmatch '^[A-Za-z][A-Za-z''\-]*$') {
+        Add-Log 'INFO' ("search submit q={0} mode=none (not an english word)" -f $q)
+        Set-SearchHint ('本地词表没有「{0}」；在线查词只支持英文单词' -f $q)
+        return
+    }
+    Add-Log 'INFO' ("search submit q={0} mode=online" -f $q)
+    Start-Lookup $q
+}
+
+function Stop-LookupClient {
+    try { if ($script:lookupClient) { $script:lookupClient.Dispose() } } catch { }
+    $script:lookupClient = $null
+    $script:lookupTask = $null
+    $script:lookupClock = $null
+}
+
+# 一个进程内每个词最多请求一次：成功/失败结果都进缓存；只有用户明确重试（-Force）才再请求。
+function Start-Lookup {
+    param([string]$Word, [switch]$Force)
+    if (-not $Word) { return }
+    $key = $Word.ToLowerInvariant()
+
+    # 同一个词已经在途：直接等它，不重复发请求
+    if (-not $Force -and $script:lookupTask -and -not $script:lookupTask.IsCompleted -and $script:lookupWord -ieq $Word) {
+        $script:searchState = 'loading'
+        Set-SearchHint ('查询中…「{0}」（最多 {1} 秒）' -f $Word, $script:lookupTimeoutSec)
+        return
+    }
+
+    if ($script:lookupCache.ContainsKey($key)) {
+        $cached = $script:lookupCache[$key]
+        if (-not $Force) {
+            if ($cached.ok) {
+                Add-Log 'INFO' ("lookup cache-hit word={0}" -f $cached.word)
+                Show-LookupResult $cached
+            } else {
+                Add-Log 'INFO' ("lookup cache-fail word={0} reason={1}" -f $Word, $cached.error)
+                Show-LookupFailure $cached.error
+            }
+            return
+        }
+        # 用户明确点放大镜 / 再按 Enter：允许对失败词重试一次
+        [void]$script:lookupCache.Remove($key)
+    }
+
+    if ($script:lookupTask -and -not $script:lookupTask.IsCompleted) {
+        # 换了一个词：取消上一个未完成请求（不写缓存）
+        try { $script:lookupClient.CancelAsync() } catch { }
+        Stop-LookupClient
+    }
+
+    $url = $script:lookupBase + [Uri]::EscapeDataString($Word)
+    $script:lookupSeq++
+    $script:lookupId = $script:lookupSeq
+    $script:lookupWord = $Word
+    $script:lookupClient = New-Object System.Net.WebClient
+    try {
+        $script:lookupClient.Headers.Add('User-Agent', 'WordTick/1.0 (desktop CET-4 card)')
+        # 每次请求重新读系统代理：断网 / 恢复后不重启进程也能重试
+        $script:lookupClient.Proxy = [System.Net.WebRequest]::GetSystemWebProxy()
+        $script:lookupTask = $script:lookupClient.DownloadDataTaskAsync([string]$url)
+        $script:lookupClock = [System.Diagnostics.Stopwatch]::StartNew()
+        $script:lookupResult = $null
+        $script:lookupState = 'loading'
+        $script:searchState = 'loading'
+        Clear-SearchResults
+        Set-SearchHint ('查询中…「{0}」（最多 {1} 秒）' -f $Word, $script:lookupTimeoutSec)
+        Add-Log 'INFO' ("lookup request #{0} word={1} url={2}" -f $script:lookupId, $Word, $url)
+    } catch {
+        $reason = Describe-Error $_.Exception
+        Stop-LookupClient
+        Complete-LookupFailure $Word $reason $script:lookupId 0
+    }
+}
+
+# 容错取数组：JSON 里单元素可能是对象而不是数组。
+# 用前置逗号返回，避免 PowerShell 把单元素数组展开成单个对象（否则后续 [0] / foreach 会错）。
+function As-Array($Value) {
+    if ($null -eq $Value) { return ,@() }
+    if ($Value -is [System.Array]) { return ,$Value }
+    return ,@($Value)
+}
+
+# 有道 ec 字典：word[0].trs[].tr[].l.i[] = 中文释义；usphone/ukphone/phone = 音标
+function ConvertFrom-LookupJson([string]$Json, [string]$QueryWord) {
+    if ([string]::IsNullOrWhiteSpace($Json)) { return $null }
+    $js = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+    $js.MaxJsonLength = [int]::MaxValue
+    $o = $js.DeserializeObject($Json)
+    if (-not $o -or -not $o.ContainsKey('ec')) { return $null }
+    $ec = $o['ec']
+    if (-not $ec.ContainsKey('word')) { return $null }
+    $arr = As-Array $ec['word']
+    if ($arr.Count -eq 0) { return $null }
+    $w0 = $arr[0]
+
+    $parts = New-Object System.Collections.ArrayList
+    foreach ($t in (As-Array $w0['trs'])) {
+        foreach ($tt in (As-Array $t['tr'])) {
+            $l = $tt['l']
+            foreach ($i in (As-Array $l['i'])) {
+                $s = [string]$i
+                if ($s) { [void]$parts.Add(($s -replace '<[^>]+>', '')) }
+            }
+        }
+    }
+    if ($parts.Count -eq 0) { return $null }
+
+    $word = $QueryWord
+    try {
+        $rp = $w0['return-phrase']['l']['i']
+        $rpArr = As-Array $rp
+        if ($rpArr.Count -gt 0) { $word = [string]$rpArr[0] }
+    } catch { }
+    # 拼错的词可能被接口回成另一个词：不借用别的词的结果
+    if (-not [string]::Equals($word, $QueryWord, [StringComparison]::OrdinalIgnoreCase)) { return $null }
+
+    $phone = ''
+    foreach ($k in @('usphone', 'ukphone', 'phone')) {
+        try { if ($w0[$k]) { $phone = [string]$w0[$k]; break } } catch { }
+    }
+    return [pscustomobject]@{
+        word        = $word
+        phonetic    = $phone
+        translation = ($parts -join '；')
+    }
+}
+
+function Show-LookupResult($Result) {
+    if (-not $Result -or -not $Result.ok) { return }
+    $script:lookupResult = $Result
+    $script:lookupState = 'result'
+    $script:searchState = 'result'
+    Clear-SearchFailureBanner
+    Clear-SearchResults
+    [void]$script:ui.SearchResults.Children.Add((New-ResultRow ([string]$Result.word) ([string]$Result.phonetic) ([string]$Result.translation) 'online'))
+    Set-SearchHint '按 Enter 或点结果接受；在线词不进轮换，满 60 秒后回到四级词表的下一词'
+}
+
+function Show-LookupFailure([string]$Reason) {
+    $script:searchError = $Reason
+    $script:lookupResult = $null
+    $script:lookupState = 'failed'
+    $script:searchState = 'failed'
+    Clear-SearchResults
+    Set-SearchHint ('查询失败：{0}；点放大镜或再按 Enter 重试' -f $Reason)
+    Show-SearchFailureBanner $Reason
+}
+
+function Complete-LookupFailure([string]$Word, [string]$Reason, [int]$Id, [int]$ElapsedMs = 0) {
+    $script:lookupCache[$Word.ToLowerInvariant()] = [pscustomobject]@{
+        ok = $false; word = $Word; phonetic = ''; translation = ''; error = $Reason
+        at_utc = [DateTimeOffset]::UtcNow.ToString('o')
+    }
+    Add-Log 'WARN' ("lookup fail #{0} word={1} elapsed_ms={2} reason={3}" -f $Id, $Word, $ElapsedMs, $Reason)
+    $current = ''
+    try { $current = ([string]$script:ui.SearchBox.Text).Trim() } catch { }
+    if ($script:searchOpen -and $current -ieq $Word) { Show-LookupFailure $Reason }
+}
+
+function Poll-Lookup {
+    if (-not $script:lookupTask) { return }
+    $task = $script:lookupTask
+    if (-not $task.IsCompleted) {
+        if ($script:lookupClock -and $script:lookupClock.Elapsed.TotalSeconds -gt $script:lookupTimeoutSec) {
+            $id = $script:lookupId
+            $w = $script:lookupWord
+            try { $script:lookupClient.CancelAsync() } catch { }
+            Stop-LookupClient
+            Complete-LookupFailure $w ('查词超时（{0} 秒无响应）' -f $script:lookupTimeoutSec) $id ([int]($script:lookupTimeoutSec * 1000))
+        }
+        return
+    }
+
+    $id = $script:lookupId
+    $w = $script:lookupWord
+    $elapsed = 0
+    if ($script:lookupClock) { $elapsed = [int]$script:lookupClock.ElapsedMilliseconds }
+    $bytes = $null
+    try { $bytes = $task.Result } catch {
+        $reason = Describe-Error $_.Exception
+        Stop-LookupClient
+        Complete-LookupFailure $w $reason $id $elapsed
+        return
+    }
+    Stop-LookupClient
+
+    if (-not $bytes -or $bytes.Length -lt 20) {
+        Complete-LookupFailure $w '查词接口返回内容为空' $id $elapsed
+        return
+    }
+    $json = [System.Text.Encoding]::UTF8.GetString($bytes)
+    $item = $null
+    try { $item = ConvertFrom-LookupJson $json $w } catch { $item = $null }
+    if (-not $item -or -not $item.translation) {
+        Complete-LookupFailure $w '未收录该词（接口没有返回中文释义）' $id $elapsed
+        return
+    }
+    $entry = [pscustomobject]@{
+        ok = $true; word = $item.word; phonetic = $item.phonetic; translation = $item.translation
+        error = ''; at_utc = [DateTimeOffset]::UtcNow.ToString('o')
+    }
+    $script:lookupCache[$w.ToLowerInvariant()] = $entry
+    Add-Log 'INFO' ("lookup ok #{0} word={1} elapsed_ms={2} phonetic={3} translation={4}" -f $id, $entry.word, $elapsed, $entry.phonetic, $entry.translation)
+    $current = ''
+    try { $current = ([string]$script:ui.SearchBox.Text).Trim() } catch { }
+    if ($script:searchOpen -and $current -ieq $w) { Show-LookupResult $entry }
+}
+
+function Accept-LocalWord([int]$Index) {
+    if ($Index -lt 0 -or $Index -ge $script:words.Count) { return }
+    $word = [string]$script:words[$Index].word
+    Goto-Word $Index 'search-local'
+    Clear-SearchFailureBanner
+    Add-Log 'INFO' ("accept local index={0} word={1} due_at={2}" -f $Index, $word, $script:due.ToLocalTime().ToString('HH:mm:ss'))
+    Close-Search
+}
+
+# 在线词：正文照实显示 word / phonetic / translation；排名沿用「COCA 未收录」；
+# idx 与 state.next_index 仍指向原四级游标，60 秒后由定时器回到它的下一个四级词。
+function Accept-OnlineWord {
+    $r = $script:lookupResult
+    if (-not $r) { return }
+    $now = [DateTimeOffset]::UtcNow
+    Show-OnlineWord $r
+    if ($script:paused) {
+        $script:pauseRemain = [TimeSpan]::FromSeconds($IntervalSeconds)
+        $script:due = $now.Add($script:pauseRemain)
+    } else {
+        $script:due = $now.AddSeconds($IntervalSeconds)
+    }
+    $script:lastTickSec = -1
+    Update-Countdown $now
+    Save-Runtime
+    $nextIdx = Get-NextRotateIndex $script:idx
+    Add-Log 'INFO' ("accept online word={0} cursor=#{1} next=#{2} due_at={3}" -f $r.word, ($script:idx + 1), ($nextIdx + 1), $script:due.ToLocalTime().ToString('HH:mm:ss'))
+    Clear-SearchFailureBanner
+    Close-Search
+}
+
+function Show-OnlineWord($Item) {
+    if (-not $Item) { return }
+    $word = [string]$Item.word
+    $size = 34.0
+    if ($word.Length -gt 12) { $size = 25.0 }
+    elseif ($word.Length -gt 9) { $size = 29.0 }
+
+    $script:ui.WordText.Text = $word
+    $script:ui.WordText.FontSize = $size
+    if ($Item.phonetic) { $script:ui.PhoneticText.Text = '/' + [string]$Item.phonetic + '/' }
+    else { $script:ui.PhoneticText.Text = '' }
+    $script:ui.TranslationText.Text = [string]$Item.translation
+    # 在线词拿不到 COCA 排名：沿用既有文案，不编造、不借用
+    $script:ui.MetaText.Text = 'COCA 未收录 · 在线词'
+
+    $script:lastWord = $word
+    $script:showing = $true
+    $script:onlineWord = $Item
+    # 游标不动：不是 state.next_index 指向在线词，重开仍从四级词续上
+    $script:stateNext = $script:idx
+    Set-ControlsEnabled $true
+    Save-State
+    Save-Runtime
+    Set-Fade $script:ui.WordText
+    Set-Fade $script:ui.TranslationText
+}
+
+function Open-Search {
+    if ($script:searchOpen -or $script:words.Count -eq 0) { return }
+    $script:searchOpen = $true
+    $script:searchState = 'idle'
+    $script:searchError = ''
+    $script:lookupResult = $null
+    $script:ui.SearchBox.Text = ''
+    Clear-SearchResults
+    Set-SearchHint '输入英文单词，按 Enter 查询：先查本地 3846 条四级词表，表里没有再联网（输入时不发请求）'
+    $script:ui.SearchPanel.Visibility = 'Visible'
+    Clear-SearchFailureBanner
+    $script:win.UpdateLayout()
+    Save-Runtime
+    Add-Log 'INFO' ("search open foreground={0}" -f (Test-IsForeground))
+    # 点放大镜不抢前台；只有卡片本来就是前台时才把键盘焦点给输入框
+    if (Test-IsForeground) { try { [void]$script:ui.SearchBox.Focus() } catch { } }
+}
+
+function Close-Search {
+    if (-not $script:searchOpen) { return }
+    $wasOnline = ($null -ne $script:onlineWord)
+    $script:searchOpen = $false
+    $script:searchState = 'idle'
+    $script:lookupResult = $null
+    $script:ui.SearchPanel.Visibility = 'Collapsed'
+    $script:ui.SearchBox.Text = ''
+    Clear-SearchResults
+    Set-SearchHint ''
+    Clear-SearchFailureBanner
+    # 正文从未被搜索结果预览替换：收起不调用 Show-Word，当前词与游标原封不动
+    $script:win.UpdateLayout()
+    Save-Runtime
+    $suffix = ''
+    if ($wasOnline) { $suffix = ' online' }
+    Add-Log 'INFO' ("search close (keep #{0} {1}{2})" -f ($script:idx + 1), $script:lastWord, $suffix)
+    if (Test-IsForeground) { try { [void]$script:win.Focus() } catch { } }
+}
+
+function Toggle-Search {
+    if (-not $script:searchOpen) { Open-Search; return }
+    if ($script:searchState -eq 'failed') {
+        $q = ''
+        try { $q = ([string]$script:ui.SearchBox.Text).Trim() } catch { }
+        if ($q) {
+            Add-Log 'INFO' ("search retry word={0}" -f $q)
+            Start-Lookup $q -Force
+            return
+        }
+    }
+    Close-Search
 }
 
 function Update-Countdown {
@@ -532,9 +1278,11 @@ function Update-Countdown {
     if ($remain -ne $script:lastTickSec) {
         $script:lastTickSec = $remain
         if ($script:paused) {
-            $script:ui.CountdownText.Text = '已暂停 · 剩 {0}s' -f $remain
+            if ($script:onlineWord) { $script:ui.CountdownText.Text = '已暂停 · 在线词剩 {0}s' -f $remain }
+            else { $script:ui.CountdownText.Text = '已暂停 · 剩 {0}s' -f $remain }
         } else {
-            $script:ui.CountdownText.Text = '{0}s 后换词' -f $remain
+            if ($script:onlineWord) { $script:ui.CountdownText.Text = '在线词 · {0}s 后回四级' -f $remain }
+            else { $script:ui.CountdownText.Text = '{0}s 后换词' -f $remain }
         }
         $frac = [double]$remain / [double]$IntervalSeconds
         if ($frac -lt 0) { $frac = 0 }
@@ -555,7 +1303,8 @@ function Get-WordsFromPayload($Payload) {
         $wordText = [string]$w.word
         $trans = [string]$w.translation
         if (-not $wordText -or -not $trans) { continue }
-        if ($MinFrequencyRank -gt 0 -and $rank -gt 0 -and $rank -lt $MinFrequencyRank) { continue }
+        # 完整加载 3846 条：搜索 / 上一个 / 下一个要覆盖全部本地词条；
+        # -MinFrequencyRank 只在自动轮换时跳过超基础词（见 Get-NextRotateIndex）。
         [void]$result.Add([pscustomobject]@{
             word        = $wordText
             phonetic    = [string]$w.phonetic
@@ -569,23 +1318,71 @@ function Get-WordsFromPayload($Payload) {
         @{ Expression = { $_.word } })
 }
 
+# 自动轮换只允许的词条下标（跳过词频前 N 名的超基础词）；顺序与旧版筛选后的表一致。
+function Get-RotationIndices {
+    $rot = New-Object System.Collections.ArrayList
+    $n = $script:words.Count
+    if ($n -le 0) { return @() }
+    if ($MinFrequencyRank -le 0) {
+        for ($i = 0; $i -lt $n; $i++) { [void]$rot.Add($i) }
+        return @($rot)
+    }
+    for ($i = 0; $i -lt $n; $i++) {
+        $rank = 0
+        try { $rank = [int]$script:words[$i].rank } catch { $rank = 0 }
+        if ($rank -le 0 -or $rank -ge $MinFrequencyRank) { [void]$rot.Add($i) }
+    }
+    return @($rot)
+}
+
 function Apply-Words($List, [string]$Origin) {
     $oldCount = $script:words.Count
     $script:words = @($List)
     if ($script:words.Count -eq 0) { return $false }
 
     if ($oldCount -eq 0) {
+        # 一次性迁移：旧版 state.next_index 是 2832 条轮换表的下标，新版保留完整 3846 条表（搜索 /
+        # 上一个 / 下一个要覆盖全部词条）。轮换顺序没变，只是下标基数变了，按“轮换合格序列”映射一次。
+        if (-not $script:stateMigrated) {
+            $script:stateMigrated = $true
+            if ($script:stateCount -gt 0 -and $script:stateCount -ne $script:words.Count) {
+                $rot = @(Get-RotationIndices)
+                if ($rot.Count -eq $script:stateCount) {
+                    $old = $script:nextIndex
+                    $mapped = $rot[0]
+                    if ($old -lt $rot.Count) { $mapped = $rot[$old] }
+                    Add-Log 'INFO' ("state migrate: next_index {0}/{1} -> {2}/{3} word={4}" -f $old, $script:stateCount, $mapped, $script:words.Count, $script:words[$mapped].word)
+                    $script:nextIndex = $mapped
+                    $script:stateNext = $mapped
+                } else {
+                    Add-Log 'WARN' ("state migrate skipped: words_count={0} rotation={1} full={2}" -f $script:stateCount, $rot.Count, $script:words.Count)
+                }
+            }
+        }
         # 首次拿到词表：从持久化的位置继续，开始 60 秒节奏
         $start = $script:nextIndex
+        if (-not $script:hadState) { $start = Get-FirstRotateIndex }
         if ($start -lt 0) { $start = 0 }
-        Show-Word $start
+        $resumeSame = $false
+        if ($script:hadState -and $script:resumeWord) {
+            $probe = ((($start % $script:words.Count) + $script:words.Count) % $script:words.Count)
+            if ([string]$script:words[$probe].word -eq $script:resumeWord) { $resumeSame = $true }
+        }
+        if ($resumeSame) { Show-Word $start } else { Show-Word $start -Advance }
         $script:due = [DateTimeOffset]::UtcNow.AddSeconds($IntervalSeconds)
-        Add-Log 'INFO' ("words ready from {0}: {1} 条，起点 #{2} = {3}" -f $Origin, $script:words.Count, $script:idx, $script:lastWord)
+        $mode = if ($resumeSame) { 'resume-same' } else { 'continue-next' }
+        Add-Log 'INFO' ("words ready from {0}: {1} 条，{2} 起点 #{3} = {4}" -f $Origin, $script:words.Count, $mode, ($script:idx + 1), $script:lastWord)
     } else {
-        # 刷新词表：保持当前词/节奏，只修正越界并刷新计数
+        # 刷新词表：保持当前词/节奏，只修正越界并刷新计数；手动选中的词继续钉住重开位置
+        if ($script:onlineWord) {
+            # 在线词展示期间词表刷新完成：不要用 Show-Word 把正文换回四级词，保持 60 秒节奏
+            Add-Log 'INFO' ("words refreshed from {0}: {1} 条 (keep online word {2})" -f $Origin, $script:words.Count, $script:onlineWord.word)
+            return $true
+        }
         $keep = $script:idx
         if ($keep -ge $script:words.Count) { $keep = $script:words.Count - 1 }
-        Show-Word $keep
+        $advance = ($script:stateNext -ne $script:idx)
+        Show-Word $keep -Advance:$advance
         Add-Log 'INFO' ("words refreshed from {0}: {1} 条" -f $Origin, $script:words.Count)
     }
     return $true
@@ -636,6 +1433,8 @@ function Start-Requests {
         try {
             $wc.Headers.Add('User-Agent', 'WordTick/1.0 (desktop CET-4 card)')
             $wc.Headers.Add('Accept-Encoding', 'gzip')
+            # 每次请求重新读系统代理：断网 / 恢复后下一次重试能自动恢复
+            $wc.Proxy = [System.Net.WebRequest]::GetSystemWebProxy()
             $task = $wc.DownloadDataTaskAsync([string]$u)
             $script:web += [pscustomobject]@{
                 url     = [string]$u
@@ -761,8 +1560,11 @@ function Complete-Request($Item) {
 # ---------------------------------------------------------------- 落地状态
 $state = Read-Json $script:statePath
 if ($state -and $state.next_index -ne $null) {
+    $script:hadState = $true
     $script:nextIndex = [int]$state.next_index
     if ($script:nextIndex -lt 0) { $script:nextIndex = 0 }
+    if ($state.last_word) { $script:resumeWord = [string]$state.last_word }
+    if ($state.words_count -ne $null) { $script:stateCount = [int]$state.words_count }
 }
 $script:stateNext = $script:nextIndex
 Add-Log 'INFO' ("start pid={0} data={1} interval={2}s next_index={3}" -f $PID, $script:dataDir, $IntervalSeconds, $script:nextIndex)
@@ -805,29 +1607,143 @@ $script:ui.BtnPause.Add_Click({
 })
 $script:ui.BtnExit.Add_Click({ $script:win.Close() })
 if ($script:ui.MenuExit) { $script:ui.MenuExit.Add_Click({ $script:win.Close() }) }
+$script:ui.BtnSearch.Add_Click({
+    try { Toggle-Search } catch { Add-Log 'ERROR' ("search toggle: {0}" -f $_.Exception.Message) }
+})
+$script:ui.BtnPrev.Add_Click({
+    try { Goto-Word ($script:idx - 1) 'prev' } catch { Add-Log 'ERROR' ("prev: {0}" -f $_.Exception.Message) }
+})
+$script:ui.BtnNext.Add_Click({
+    try { Goto-Word ($script:idx + 1) 'next' } catch { Add-Log 'ERROR' ("next: {0}" -f $_.Exception.Message) }
+})
+$script:ui.SearchBox.Add_TextChanged({
+    try { Update-SearchResults } catch { Add-Log 'ERROR' ("search filter: {0}" -f $_.Exception.Message) }
+})
+$script:ui.SearchBox.Add_KeyDown({
+    param($s, $e)
+    if ($e.Key -eq 'Escape') {
+        # 输入框有焦点时 Esc 只收起搜索，不退出程序
+        try { Close-Search } catch { }
+        $e.Handled = $true
+    } elseif ($e.Key -eq 'Enter') {
+        # 输入过程零请求；只有 Enter 才查词（本地命中不发请求，本地没有再联网）
+        try { Submit-Search } catch { Add-Log 'ERROR' ("search submit: {0}" -f $_.Exception.Message) }
+        $e.Handled = $true
+    }
+})
+# 点输入框：允许这一次激活（三个按钮不会走到这里），确保能连续打字 / 选中 / 删除
+$script:ui.SearchBox.Add_PreviewMouseLeftButtonDown({
+    try {
+        if (-not (Test-IsForeground)) { [void]$script:win.Activate() }
+        [void]$script:ui.SearchBox.Focus()
+    } catch { }
+})
+# 点卡片的非按钮区域（正文 / 空白）：显式激活窗口并把键盘焦点给窗口，
+# 否则 WS_EX_NOACTIVATE 下只能拖动、按 Esc 到不了窗口，退出方式就少了「搜索未展开时的 Esc」。
+$script:ui.Card.Add_PreviewMouseLeftButtonDown({
+    param($s, $e)
+    try {
+        $el = $e.OriginalSource
+        while ($el -and $el -ne $script:ui.Card) {
+            if ($el -is [System.Windows.Controls.Primitives.ButtonBase] -or
+                $el -is [System.Windows.Controls.TextBox]) { return }
+            if ($el -is [System.Windows.Media.Visual]) { $el = [System.Windows.Media.VisualTreeHelper]::GetParent($el) }
+            else { $el = $null }
+        }
+        Set-NoActivate $false
+        if (-not (Test-IsForeground)) { [void]$script:win.Activate() }
+        [void]$script:win.Focus()
+    } catch { }
+})
 $script:ui.Card.Add_MouseLeftButtonDown({
-    try { $script:win.DragMove() } catch { }
+    param($s, $e)
+    try {
+        # 搜索区 / 按钮 / 输入框里的点击不启动整卡拖动；只有卡片空白处才 DragMove。
+        # （WPF 的 MouseLeftButtonDown 在部分控件上仍会到达 Card，所以这里按原始命中元素判断。）
+        $el = $e.OriginalSource
+        while ($el -and $el -ne $script:ui.SearchPanel -and $el -ne $script:ui.Card) {
+            if ($el -is [System.Windows.Controls.Primitives.ButtonBase] -or
+                $el -is [System.Windows.Controls.TextBox]) { return }
+            if ($el -is [System.Windows.Media.Visual]) { $el = [System.Windows.Media.VisualTreeHelper]::GetParent($el) }
+            else { $el = $null }
+        }
+        if ($el -eq $script:ui.SearchPanel) { return }
+        $script:win.DragMove()
+    } catch { }
+})
+# 搜索区空白处也不冒泡成拖动（输入框/结果行由上面的命中判断兜底）
+$script:ui.SearchPanel.Add_MouseLeftButtonDown({
+    param($s, $e)
+    $e.Handled = $true
 })
 $script:win.Add_KeyDown({
     param($s, $e)
-    if ($e.Key -eq 'Escape') { $script:win.Close() }
+    if ($e.Key -eq 'Escape') {
+        if ($script:searchOpen) {
+            try { Close-Search } catch { }
+        } else {
+            $script:win.Close()
+        }
+        $e.Handled = $true
+    }
 })
 $script:win.Add_LocationChanged({
     $script:runtimeDirty = $true
 })
 
+# 窗口失活后恢复 WS_EX_NOACTIVATE，下一次点按钮又不会抢前台。
+$script:win.Add_Deactivated({ Set-NoActivate $true })
+
+# 按钮（放大镜 / 上一个 / 下一个 / 暂停 / 退出 / 结果行）：WS_EX_NOACTIVATE + WM_MOUSEACTIVATE
+# 返回 MA_NOACTIVATE，点击不会激活窗口、不会抢别的前台窗口，但鼠标消息照常送达，Click 依然有效。
+# 输入框 / 卡片空白：先摘掉 WS_EX_NOACTIVATE，再允许这次激活（否则输入框拿不到键盘焦点）。
+$script:win.Add_SourceInitialized({
+    try {
+        $helper = New-Object System.Windows.Interop.WindowInteropHelper($script:win)
+        Set-NoActivate $true
+        $source = [System.Windows.Interop.HwndSource]::FromHwnd($helper.Handle)
+        if ($source) {
+            [void]$source.AddHook({
+                param([IntPtr]$h, [int]$msg, [IntPtr]$wParam, [IntPtr]$lParam, [ref]$handled)
+                if ($msg -eq 0x0021) {
+                    try {
+                        $pt = New-Object WtNative+POINT
+                        if ([WtNative]::GetCursorPos([ref]$pt)) {
+                            $p = $script:win.PointFromScreen((New-Object System.Windows.Point -ArgumentList $pt.X, $pt.Y))
+                            $el = $script:win.InputHitTest($p)
+                            while ($el -and -not ($el -is [System.Windows.Controls.Primitives.ButtonBase])) {
+                                if ($el -is [System.Windows.Media.Visual]) { $el = [System.Windows.Media.VisualTreeHelper]::GetParent($el) }
+                                else { $el = $null }
+                            }
+                            $handled.Value = $true
+                            if ($el) {
+                                Set-NoActivate $true
+                                return [IntPtr]3   # MA_NOACTIVATE
+                            }
+                            # 输入框 / 卡片空白：允许这一次激活（输入框否则拿不到键盘焦点）
+                            Set-NoActivate $false
+                            try { [void][WtNative]::SetForegroundWindow($h) } catch { }
+                            return [IntPtr]1       # MA_ACTIVATE
+                        }
+                    } catch { Add-Log 'WARN' ("mouseactivate: {0}" -f $_.Exception.Message) }
+                }
+                return [IntPtr]::Zero
+            })
+        }
+    } catch { Add-Log 'ERROR' ("mouseactivate hook: {0}" -f $_.Exception.Message) }
+})
+
 $script:win.Add_Closing({
     try {
         $script:timer.Stop()
-        # 只有真正显示过词条才更新进度；否则不要拿 #1 覆盖上一次的好状态
-        if ($script:showing) {
-            $script:stateNext = $script:idx + 1
-            Save-State
-        }
+        # 只有真正显示过词条才写进度；stateNext 已由 Show-Word 按自动/手动语义设好：
+        # 自动换词指向下一个词，手动/搜索跳转指向当前词（重开先把这个词续上）。
+        if ($script:showing) { Save-State }
         Save-Runtime
         Add-Log 'INFO' ("exit at #{0} {1}" -f $script:idx, $script:lastWord)
     } catch { }
     try { Stop-Requests } catch { }
+    try { Stop-LookupClient } catch { }
 })
 
 # 只有 Application 会"关掉最后一个窗口就退出"；这里用裸 Dispatcher.Run()，
@@ -844,8 +1760,9 @@ $script:timer.Add_Tick({
     try {
         $now = [DateTimeOffset]::UtcNow
 
-        # 1) 网络任务推进（并行请求，只在主线程读已完成的结果，不阻塞 UI）
+        # 1) 网络任务推进（并行请求 / 查词都只在主线程读已完成的结果，不阻塞 UI）
         if ($script:fetchState -eq 'pending') { Poll-Requests }
+        if ($script:lookupTask) { Poll-Lookup }
         if ($script:fetchState -eq 'failed' -and $now -ge $script:retryDue) {
             Add-Log 'INFO' 'retry cycle'
             Start-Requests
@@ -853,9 +1770,15 @@ $script:timer.Add_Tick({
 
         # 2) 换词：按墙钟判断，窗口不在前台也照常；暂停时这一层冻结（网络/状态更新仍在上面照常跑）
         if (-not $script:paused -and $script:showing -and $now -ge $script:due) {
-            Show-Word ($script:idx + 1)
+            $fromOnline = ($null -ne $script:onlineWord)
+            $nextIndex = Get-NextRotateIndex $script:idx
+            Show-Word $nextIndex -Advance
             $script:due = $now.AddSeconds($IntervalSeconds)
-            Add-Log 'INFO' ("switch -> #{0} {1}" -f $script:idx, $script:lastWord)
+            if ($fromOnline) {
+                Add-Log 'INFO' ("switch from-online -> #{0} {1}" -f $script:idx, $script:lastWord)
+            } else {
+                Add-Log 'INFO' ("switch -> #{0} {1}" -f $script:idx, $script:lastWord)
+            }
         }
 
         # 3) 倒计时/进度

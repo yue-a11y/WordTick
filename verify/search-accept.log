@@ -1,0 +1,214 @@
+# WordTick 搜索 / 在线查词 / 上一个·下一个 / 退出重开 / 状态迁移 验收日志摘录
+# 隔离数据目录：C:\Users\86135\AppData\Local\Temp\WordTick-acc-2
+# 加载禁用验收：C:\Users\86135\AppData\Local\Temp\WordTick-acc-3
+# 迁移验收：默认目录 C:\Users\86135\AppData\Local\WordTick
+# 只保留能定位事件的行；完整日志在对应运行时数据目录的 wordtick.log。
+
+# 1) 慢敲 abandon（7 个字符 × 400 ms）期间 0 条 lookup request；Enter 后本地命中，0 条网络请求
+#    UIA：SearchBox value="abandon" focused=true；正文仍是 decline（COCA #2000 · 1015/3846）
+#    本段之前整份日志的 `lookup request` 计数 = 0；本段之后到下一次在线查词前仍是 0
+2026-11-19 21:56:38 INFO  search open foreground=False
+2026-11-19 21:56:50 INFO  search submit q=abandon mode=local index=1136
+2026-11-19 21:56:50 INFO  search-local -> #1136 abandon index=1137 due=60s due_at=21:57:50
+2026-11-19 21:56:50 INFO  accept local index=1136 word=abandon due_at=21:57:50
+2026-11-19 21:56:50 INFO  search close (keep #1137 abandon)
+
+# 2) 展开 / 收起不改正文、不改 Left/Top、外接矩形复原
+#    rect（物理像素）：展开前 1987,3,2557,369 → 展开 1987,3,2557,507 → Esc 后 1987,3,2557,369
+#    runtime.json window：left=1325 top=2 height=244 → 336 → 244
+#    正文 exposure 展开前 / 收起后都是 exposure（不是第一条结果）
+2026-11-19 22:23:14 INFO  search open foreground=True
+2026-11-19 22:23:22 INFO  search close (keep #1165 exposure)
+#    docs/18、docs/19 是同一流程的另一组截图：正文 quote，第一条结果 drug，收起后仍是 quote
+2026-11-19 22:37:01 INFO  search open foreground=True
+2026-11-19 22:37:08 INFO  search close (keep #1179 quote)
+
+# 3) 表外词 zyzzyva：恰好 1 条 lookup request；响应照实显示；接受后 60.0 s 回四级
+2026-11-19 21:57:44 INFO  search submit q=zyzzyva mode=online
+2026-11-19 21:57:44 INFO  lookup request #1 word=zyzzyva url=https://dict.youdao.com/jsonapi_s?dicts=%7B%22count%22%3A1%2C%22dicts%22%3A%5B%5B%22ec%22%5D%5D%7D&q=zyzzyva
+2026-11-19 21:57:46 INFO  lookup ok #1 word=zyzzyva elapsed_ms=1921 phonetic='zizəvə translation=n. 象鼻虫
+2026-11-19 21:57:53 INFO  accept online word=zyzzyva cursor=#1138 next=#1139 due_at=21:58:53
+2026-11-19 21:57:53 INFO  search close (keep #1138 zyzzyva online)
+2026-11-19 21:58:53 INFO  switch from-online -> #1138 tension
+#    21:58:53 - 21:57:53 = 60.0 s（两行都是程序自己写进日志的时间戳）
+#    正文：zyzzyva / /'zizəvə/ / n. 象鼻虫；MetaText：COCA 未收录 · 在线词
+#    60 s 后：tension / COCA #2186 · 1139/3846（接受时 cursor=#1138，下一个四级词就是 #1139）
+
+# 4) 查询失败：Banner 出原因、正文保留、搜索框不收起；恢复网络后点放大镜重试成功
+#    断网手法：临时把 HKCU\...\Internet Settings 的 ProxyServer 指向 127.0.0.1:9（ProxyEnable=1），
+#    让查词请求真实失败；测试后恢复为用户关 VPN 的状态（ProxyEnable=0, ProxyServer=127.0.0.1:7897）。
+#    失败后没有自动重试：下一条 lookup 是 34 秒后用户点放大镜触发的 `search retry`。
+2026-11-19 22:04:00 INFO  search submit q=quokka mode=online
+2026-11-19 22:04:00 INFO  lookup request #2 word=quokka url=https://dict.youdao.com/jsonapi_s?dicts=%7B%22count%22%3A1%2C%22dicts%22%3A%5B%5B%22ec%22%5D%5D%7D&q=quokka
+2026-11-19 22:04:02 WARN  lookup fail #2 word=quokka elapsed_ms=2076 reason=查词接口返回内容为空
+2026-11-19 22:04:34 INFO  search retry word=quokka
+2026-11-19 22:04:34 INFO  lookup request #3 word=quokka url=https://dict.youdao.com/jsonapi_s?dicts=%7B%22count%22%3A1%2C%22dicts%22%3A%5B%5B%22ec%22%5D%5D%7D&q=quokka
+2026-11-19 22:04:35 INFO  lookup ok #3 word=quokka elapsed_ms=304 phonetic=ˈkwɑːkə translation=n. 短尾矮袋鼠：一种产于澳大利亚西南部（尤以罗特尼斯岛闻名）的小型沙袋鼠，学名 Setonix brachyurus。
+2026-11-19 22:04:43 INFO  accept online word=quokka cursor=#1144 next=#1145 due_at=22:05:43
+2026-11-19 22:04:43 INFO  search close (keep #1144 quokka online)
+
+# 5) 离开在线词后：next 10 次 + prev 10 次回到起始四级词；手动点击后 60.0 s 才换词
+#    UIA：bend COCA #2194 · 1145/3846 → atmosphere COCA #2217 · 1155/3846 → bend COCA #2194 · 1145/3846
+#    离开 quokka（在线词）：
+2026-11-19 22:05:23 INFO  next -> #1144 bend index=1145 due=60s due_at=22:06:23
+#    10 × next：
+2026-11-19 22:05:27 INFO  next -> #1145 desert index=1146 due=60s due_at=22:06:27
+2026-11-19 22:05:28 INFO  next -> #1146 error index=1147 due=60s due_at=22:06:28
+2026-11-19 22:05:30 INFO  next -> #1147 spanish index=1148 due=60s due_at=22:06:30
+2026-11-19 22:05:31 INFO  next -> #1148 sand index=1149 due=60s due_at=22:06:31
+2026-11-19 22:05:33 INFO  next -> #1149 print index=1150 due=60s due_at=22:06:33
+2026-11-19 22:05:34 INFO  next -> #1150 preserve index=1151 due=60s due_at=22:06:34
+2026-11-19 22:05:36 INFO  next -> #1151 formal index=1152 due=60s due_at=22:06:36
+2026-11-19 22:05:37 INFO  next -> #1152 existence index=1153 due=60s due_at=22:06:37
+2026-11-19 22:05:38 INFO  next -> #1153 arrange index=1154 due=60s due_at=22:06:38
+2026-11-19 22:05:40 INFO  next -> #1154 atmosphere index=1155 due=60s due_at=22:06:40
+#    10 × prev：
+2026-11-19 22:05:43 INFO  prev -> #1153 arrange index=1154 due=60s due_at=22:06:43
+2026-11-19 22:05:45 INFO  prev -> #1152 existence index=1153 due=60s due_at=22:06:45
+2026-11-19 22:05:46 INFO  prev -> #1151 formal index=1152 due=60s due_at=22:06:46
+2026-11-19 22:05:48 INFO  prev -> #1150 preserve index=1151 due=60s due_at=22:06:48
+2026-11-19 22:05:49 INFO  prev -> #1149 print index=1150 due=60s due_at=22:06:49
+2026-11-19 22:05:51 INFO  prev -> #1148 sand index=1149 due=60s due_at=22:06:51
+2026-11-19 22:05:52 INFO  prev -> #1147 spanish index=1148 due=60s due_at=22:06:52
+2026-11-19 22:05:53 INFO  prev -> #1146 error index=1147 due=60s due_at=22:06:53
+2026-11-19 22:05:55 INFO  prev -> #1145 desert index=1146 due=60s due_at=22:06:55
+2026-11-19 22:05:56 INFO  prev -> #1144 bend index=1145 due=60s due_at=22:06:56
+#    最后一条 prev 之后 60.0 s 才换词：
+2026-11-19 22:06:56 INFO  switch -> #1145 desert
+#    22:06:56 - 22:05:56 = 60.0 s（日志时间戳）
+
+# 6) ✕ / Esc / 右键三种退出后，重开从同一个四级词续上
+#    三种都先手动 next 定位（next_index=当前词），所以重开是 resume-same。
+#    ✕：
+2026-11-19 22:10:37 INFO  next -> #1149 print index=1150 due=60s due_at=22:11:37
+2026-11-19 22:10:40 INFO  exit at #1149 print
+2026-11-19 22:10:44 INFO  start pid=29792 data=C:\Users\86135\AppData\Local\Temp\WordTick-acc-2 interval=60s next_index=1149
+2026-11-19 22:10:44 INFO  words ready from cache: 3846 条，resume-same 起点 #1150 = print
+#    Esc（一个进程里点正文激活 + 发 Esc）：
+2026-11-19 22:16:29 INFO  next -> #1158 lock index=1159 due=60s due_at=22:17:29
+2026-11-19 22:16:31 INFO  exit at #1158 lock
+2026-11-19 22:16:56 INFO  start pid=4676 data=C:\Users\86135\AppData\Local\Temp\WordTick-acc-2 interval=60s next_index=1158
+2026-11-19 22:16:57 INFO  words ready from cache: 3846 条，resume-same 起点 #1159 = lock
+#    右键菜单「退出 WordTick」：
+2026-11-19 22:17:03 INFO  next -> #1159 opposite index=1160 due=60s due_at=22:18:03
+2026-11-19 22:17:06 INFO  exit at #1159 opposite
+2026-11-19 22:18:56 INFO  start pid=17472 data=C:\Users\86135\AppData\Local\Temp\WordTick-acc-2 interval=60s next_index=1159
+2026-11-19 22:18:56 INFO  words ready from cache: 3846 条，resume-same 起点 #1160 = opposite
+#    对照：自动换词退出仍是旧语义（next_index 指向下一个词）
+2026-11-19 22:11:44 INFO  switch -> #1150 preserve
+2026-11-19 22:11:45 INFO  exit at #1150 preserve
+2026-11-19 22:11:49 INFO  start pid=30800 data=C:\Users\86135\AppData\Local\Temp\WordTick-acc-2 interval=60s next_index=1151
+2026-11-19 22:11:49 INFO  words ready from cache: 3846 条，continue-next 起点 #1152 = formal
+
+# 7) 词表未就绪：三个新控件与暂停同步禁用；30 秒 retry 成功后一起启用（隔离目录 -acc-3）
+#    UIA before：BtnSearch / BtnPause / BtnPrev / BtnNext 全部 enabled=false
+#    UIA after ：四个全部 enabled=true；正文 decline / COCA #2000 · 1015/3846
+2026-11-19 22:08:24 INFO  fetch #1 start: https://cdn.jsdelivr.net/gh/ericffu/cihua-story-cards@main/assets/vocabulary/cet4.json
+2026-11-19 22:08:24 INFO  fetch #1 start: https://gcore.jsdelivr.net/gh/ericffu/cihua-story-cards@main/assets/vocabulary/cet4.json
+2026-11-19 22:08:24 INFO  fetch #1 start: https://raw.githubusercontent.com/ericffu/cihua-story-cards/main/assets/vocabulary/cet4.json
+2026-11-19 22:08:26 WARN  fetch failed (all sources): 连接被拒绝
+2026-11-19 22:08:56 INFO  retry cycle
+2026-11-19 22:08:56 INFO  fetch #2 start: https://cdn.jsdelivr.net/gh/ericffu/cihua-story-cards@main/assets/vocabulary/cet4.json
+2026-11-19 22:08:56 INFO  fetch #2 start: https://gcore.jsdelivr.net/gh/ericffu/cihua-story-cards@main/assets/vocabulary/cet4.json
+2026-11-19 22:08:56 INFO  fetch #2 start: https://raw.githubusercontent.com/ericffu/cihua-story-cards/main/assets/vocabulary/cet4.json
+2026-11-19 22:08:58 INFO  words ready from network: 3846 条，continue-next 起点 #1015 = decline
+2026-11-19 22:08:58 INFO  fetch ok: 3846 条，来源 https://raw.githubusercontent.com/ericffu/cihua-story-cards/main/assets/vocabulary/cet4.json
+
+# 8) 三个新按钮不抢键盘焦点、前台不变、不占任务栏；网络白名单
+#    UIA（三个新按钮）：focusable=false, focused=false
+#      {"name":"搜索","automationId":"BtnSearch","type":"Button","focusable":false,"focused":false,"enabled":true}
+#      {"name":"上一个","automationId":"BtnPrev","type":"Button","focusable":false,"focused":false,"enabled":true}
+#      {"name":"下一个","automationId":"BtnNext","type":"Button","focusable":false,"focused":false,"enabled":true}
+#    foreground（点放大镜前后都不变；另一个窗口是 Windows Terminal）：
+#      before {"hwnd":395394,"pid":9792,"process":"WindowsTerminal","title":"π - WordTick"}
+#      after  {"hwnd":395394,"pid":9792,"process":"WindowsTerminal","title":"π - WordTick"}
+#    foreground（点下一个前后都不变；另一个窗口是 Program Manager）：
+#      before {"hwnd":66052,"pid":11640,"process":"explorer","title":"Program Manager"}
+#      after  {"hwnd":66052,"pid":11640,"process":"explorer","title":"Program Manager"}
+#    foreground（点上一个前后也都不变；同一个 Program Manager）：
+#      before {"hwnd":66052,"pid":11640,"process":"explorer","title":"Program Manager"}
+#      after  {"hwnd":66052,"pid":11640,"process":"explorer","title":"Program Manager"}
+#    taskbar：wordtick_in_taskbar=False；exstyle=0x08080008
+#    日志域名（整份 acc-2 日志去重）：
+#      https://cdn.jsdelivr.net
+#      https://dict.youdao.com
+#      https://gcore.jsdelivr.net
+#      https://raw.githubusercontent.com
+#    即：3 个词表 CDN + 唯一查词域名 dict.youdao.com；没有其它域名。
+
+# 9) 拖动仍可用，位置写进 runtime.json
+#    rect：1987,3,2557,369 → 1687,563,2257,929
+#    runtime.json window：left=1125 top=375 width=380 height=244
+#    （拖动时正文可能刚好自动换词，位置字段与 rect 对应）
+
+# 10) 默认数据目录升级：旧 2832 索引一次性迁移到 3846；安装文件与仓库一致
+#    安装（install.ps1，部署方式未改）：
+#      固定目录:     C:\Users\86135\WordTick
+#      构建输出目录: C:\Users\86135\AppData\Local\Temp\WordTick-build
+#      桌面快捷方式: C:\Users\86135\Desktop\WordTick.lnk
+#      快捷方式目标: C:\Users\86135\WordTick\WordTick.exe（回读校验通过）
+#    SHA-256（仓库 app/WordTick.ps1 与安装后的 WordTick.ps1 相同）：
+#      f5a22549784d1528318c21ffcf36d7bd21aeaf87b10164200d8a78da673baa0e
+#    旧 state.json：next_index=1364, words_count=2832, last_word=dam
+2026-11-19 22:52:55 INFO  start pid=32520 data=C:\Users\86135\AppData\Local\WordTick interval=60s next_index=1364
+2026-11-19 22:52:55 INFO  state migrate: next_index 1364/2832 -> 2378/3846 word=preliminary
+2026-11-19 22:52:55 INFO  words ready from cache: 3846 条，continue-next 起点 #2379 = preliminary
+2026-11-19 22:52:55 INFO  cache loaded: 3846 条
+2026-11-19 22:52:59 INFO  words refreshed from network: 3846 条
+2026-11-19 22:52:59 INFO  fetch ok: 3846 条，来源 https://gcore.jsdelivr.net/gh/ericffu/cihua-story-cards@main/assets/vocabulary/cet4.json
+#    迁移后 state.json：
+#      {"version":1,"next_index":2379,"words_count":3846,"interval_seconds":60,"last_word":"preliminary",...}
+#    安装版 UIA：preliminary / COCA #4404 · 2379/3846；三个新按钮 focusable=false
+#    进程（安装版）：pid=32520, -File C:\Users\86135\WordTick\WordTick.ps1（无 -DataDir）
+#    加入“在线词展示期间词表刷新不清正文”的保护后，重新 install.ps1 并重启安装版：
+2026-11-19 23:08:43 INFO  start pid=25396 data=C:\Users\86135\AppData\Local\WordTick interval=60s next_index=2388
+2026-11-19 23:08:43 INFO  words ready from cache: 3846 条，continue-next 起点 #2389 = ray
+2026-11-19 23:08:46 INFO  fetch ok: 3846 条，来源 https://raw.githubusercontent.com/ericffu/cihua-story-cards/main/assets/vocabulary/cet4.json
+#    最终安装版：pid=25396；UIA BtnSearch/BtnPause/BtnPrev/BtnNext focusable=false；正文 ray / #2389/3846
+
+# 11) 测试进程清理：先打印候选的 pid / Path / CommandLine，确认唯一 Tag 后再按 pid 结束
+#     不使用 runtime.json / win.ps1 输出 / 前台窗口里的 pid；不按进程名模糊匹配。
+#     (a) 上一轮遗留测试实例（唯一 Tag = WordTick-controls-test）
+tag= action=list candidates=1
+{"pid":33012,"path":"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe","script":"C:\\Users\\86135\\AppData\\Local\\Temp\\WordTick-dev\\WordTick.ps1","commandLine":"\"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\\Users\\86135\\AppData\\Local\\Temp\\WordTick-dev\\WordTick.ps1 -DataDir C:\\Users\\86135\\AppData\\Local\\WordTick-controls-test -AllowMultiple -IntervalSeconds 60 ..."}
+tag=WordTick-controls-test action=stop candidates=1
+CONFIRMED pid=33012 path=C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe tag=WordTick-controls-test
+CONFIRMED commandLine="C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\Users\86135\AppData\Local\Temp\WordTick-dev\WordTick.ps1 -DataDir C:\Users\86135\AppData\Local\WordTick-controls-test -AllowMultiple -IntervalSeconds 60
+STOPPED pid=33012
+#     (b) 隔离实例 -acc-1
+CONFIRMED pid=33568 path=C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe tag=WordTick-acc-1
+CONFIRMED script=C:\Users\86135\AppData\Local\Temp\WordTick-dev-WordTick-acc-1\WordTick.ps1
+STOPPED pid=33568
+#     (c) 隔离实例 -acc-3
+CONFIRMED pid=21452 path=C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe tag=WordTick-acc-3
+CONFIRMED script=C:\Users\86135\AppData\Local\Temp\WordTick-dev-WordTick-acc-3\WordTick.ps1
+STOPPED pid=21452
+#     (d) 隔离实例 -acc-2
+tag=WordTick-acc-2 action=stop candidates=1
+{"pid":17472,"path":"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe","script":"C:\\Users\\86135\\AppData\\Local\\Temp\\WordTick-dev-WordTick-acc-2\\WordTick.ps1","commandLine":"\"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"C:\\Users\\86135\\AppData\\Local\\Temp\\WordTick-dev-WordTick-acc-2\\WordTick.ps1\" -DataDir \"C:\\Users\\86135\\AppData\\Local\\Temp\\WordTick-acc-2\" -IntervalSeconds 60"}
+CONFIRMED pid=17472 path=C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe tag=WordTick-acc-2
+CONFIRMED commandLine="C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\Users\86135\AppData\Local\Temp\WordTick-dev-WordTick-acc-2\WordTick.ps1" -DataDir "C:\Users\86135\AppData\Local\Temp\WordTick-acc-2" -IntervalSeconds 60
+STOPPED pid=17472
+
+#     (e) 安装版实例（唯一 Tag = 安装脚本路径），修复 proc.ps1 的 -File 解析后恰好 1 个候选
+tag=C:\Users\86135\WordTick\WordTick.ps1 action=stop candidates=1
+{"pid":32520,"path":"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe","script":"C:\\Users\\86135\\WordTick\\WordTick.ps1","commandLine":"\"powershell.exe\" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"C:\\Users\\86135\\WordTick\\WordTick.ps1\""}
+CONFIRMED pid=32520 path=C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe tag=C:\Users\86135\WordTick\WordTick.ps1
+CONFIRMED script=C:\Users\86135\WordTick\WordTick.ps1
+CONFIRMED commandLine="powershell.exe" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\Users\86135\WordTick\WordTick.ps1"
+STOPPED pid=32520
+#    重启安装版：pid=25396（proc.ps1 -Action list candidates=1，CommandLine 同上）
+
+#     (f) 交付前把默认运行时日志里的历史测试域名归档（旧日志曾出现 10.255.255.1:81），
+#         再用同一身份确认停止 / 重启安装版；新的默认 wordtick.log 只有 3 个词表 CDN。
+CONFIRMED pid=25396 path=C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe tag=C:\Users\86135\WordTick\WordTick.ps1
+CONFIRMED script=C:\Users\86135\WordTick\WordTick.ps1
+STOPPED pid=25396
+2026-11-19 23:10:36 INFO  start pid=3532 data=C:\Users\86135\AppData\Local\WordTick interval=60s next_index=2390
+2026-11-19 23:10:36 INFO  words ready from cache: 3846 条，continue-next 起点 #2391 = behalf
+2026-11-19 23:10:36 INFO  cache loaded: 3846 条
+2026-11-19 23:10:37 INFO  fetch #1 start: https://cdn.jsdelivr.net/gh/ericffu/cihua-story-cards@main/assets/vocabulary/cet4.json
+2026-11-19 23:10:37 INFO  fetch #1 start: https://gcore.jsdelivr.net/gh/ericffu/cihua-story-cards@main/assets/vocabulary/cet4.json
+2026-11-19 23:10:37 INFO  fetch #1 start: https://raw.githubusercontent.com/ericffu/cihua-story-cards/main/assets/vocabulary/cet4.json
+2026-11-19 23:10:39 INFO  fetch ok: 3846 条，来源 https://gcore.jsdelivr.net/gh/ericffu/cihua-story-cards@main/assets/vocabulary/cet4.json
+#    默认数据目录 wordtick.log 域名去重：cdn.jsdelivr.net / gcore.jsdelivr.net / raw.githubusercontent.com
