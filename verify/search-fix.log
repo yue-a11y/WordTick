@@ -1,0 +1,204 @@
+# WordTick 查询 bug 修复验收（2026-11-23）
+
+修复点：`app/WordTick.ps1`
+- 根因：`case` 不在本地 3846 条词表里，只是 `staircase` 的词内子串；旧逻辑把「本地子串第一条」在 Enter 时直接接受，所以正文变成 `staircase`。
+- 新逻辑：Enter 时本地匹配顺序为「精确 → 词首前缀 → 释义子串」；词内子串只作为输入阶段候选，不自动接受。
+- 在线查词成功后在同一个 Enter 流程里直接落到正文；失败仍保留原正文，并显示「查询失败：原因」。
+- 词表文件未做任何人工增删。
+
+安装同步：
+```text
+install.ps1 输出：固定目录 C:\Users\86135\WordTick
+仓库 app/WordTick.ps1  SHA-256 = 9cfb3028623f80044d6dc8837e2796f164674cd379f6564d6c675816e0821242
+安装 WordTick.ps1    SHA-256 = 9cfb3028623f80044d6dc8837e2796f164674cd379f6564d6c675816e0821242
+两份文件逐字节相同（含 UTF-8 BOM）
+（fix-3 / fix-4 查询验收跑的是查询修复版本；之后只新增了「二次启动唤回」，见 verify/restore-fix.log，查询函数未改。）
+最终安装副本（9cfb）复测：15:31:20 `search submit q=case mode=online` → `WordText="case"`；15:31:28 `search submit q=state mode=local index=0` → `WordText="state"`。
+```
+隔离实例：
+```text
+fix-3（正常联网）：C:\Users\86135\AppData\Local\Temp\WordTick-fix-3  pid=19388
+fix-4（死代理）：  C:\Users\86135\AppData\Local\Temp\WordTick-fix-4  pid=29852
+fix-5（拼写错误回 vamp）：C:\Users\86135\AppData\Local\Temp\WordTick-fix-5  pid=12128
+全部从安装后的 C:\Users\86135\WordTick\WordTick.exe -DataDir <临时目录> -IntervalSeconds 600 启动；
+未使用正式数据目录测试，未结束/未修改正式安装实例。
+```
+
+## 1) case / Case：正文与输入逐字符一致（忽略大小写），释义来自在线
+
+### 1a. 输入 case，不回车（零请求）
+
+输入 → 回车 → 正文实际值：`case`（未回车）→ 未提交 → 正文仍是 `decline`
+- UIA `SearchBox value = "case"`，`focused = true`
+- UIA `SearchHint = "本地只有 1 条近似条目（不联网）；按 Enter 联网查词「case」"`
+- 从 `search open` 到下一次 `search submit` 之间，日志里 `lookup request` 条数 = **0**
+- 截图：`docs/fix/case-typed.png`
+
+日志：
+```text
+2026-11-23 14:46:08 INFO  search open foreground=False
+```
+
+### 1b. 输入 case，回车（1 条在线请求，直接落正文）
+
+输入 → 回车 → 正文实际值：`case`
+- UIA `WordText = "case"`，`PhoneticText = "/keɪs/"`，`MetaText = "COCA 未收录 · 在线词"`
+- UIA `TranslationText = "n. 具体情况，实例；病例，病案；诉讼，官司；案件，案子；容器，箱子；事实，论据；（特定处境或品性的）人；（语法的）格；v. 围绕，包盖；（盗抢前）探察，踩点儿；装入保护容器内；【名】 （Case）（英）凯斯，（西）卡塞，（法）卡斯（人名）"`
+- 不再是 `staircase`
+- 截图：`docs/fix/Case-enter.png`
+
+日志：
+```text
+2026-11-23 14:46:30 INFO  search submit q=case mode=online
+2026-11-23 14:46:30 INFO  lookup request #1 word=case url=https://dict.youdao.com/jsonapi_s?dicts=%7B%22count%22%3A1%2C%22dicts%22%3A%5B%5B%22ec%22%5D%5D%7D&q=case
+2026-11-23 14:46:30 INFO  lookup ok #1 word=case elapsed_ms=314 phonetic=keɪs translation=n. 具体情况，实例；病例，病案；诉讼，官司；案件，案子；容器，箱子；事实，论据；（特定处境或品性的）人；（语法的）格；v. 围绕，包盖；（盗抢前）探察，踩点儿；装入保护容器内；【名】 （Case）（英）凯斯，（西）卡塞，（法）卡斯（人名）
+2026-11-23 14:46:30 INFO  accept online word=case cursor=#1015 next=#1016 due_at=14:56:30
+2026-11-23 14:46:30 INFO  search close (keep #1015 case online)
+```
+
+### 1c. 输入 Case，回车（大小写不敏感，命中同一在线词条缓存）
+
+输入 → 回车 → 正文实际值：`case`（与 `Case` 忽略大小写相同）
+- UIA `WordText = "case"`，`TranslationText` 与 1b 完全一致
+- 截图：`docs/fix/Case-cache.png`
+
+日志：
+```text
+2026-11-23 14:47:49 INFO  search submit q=Case mode=online
+2026-11-23 14:47:49 INFO  lookup cache-hit word=case
+2026-11-23 14:47:49 INFO  accept online word=case cursor=#3163 next=#3164 due_at=14:57:49
+2026-11-23 14:47:49 INFO  search close (keep #3163 case online)
+```
+
+## 2) 本地表每个词都能精确选到自己（0 请求）
+
+输入 → 回车 → 正文实际值：
+- `state` → `state`（index 0）
+- `staircase` → `staircase`（index 3162）
+- `stair` → `stair`（index 1581，本地表里本身就有 stair，精确优先）
+- 截图：`docs/fix/state.png`、`docs/fix/staircase.png`、`docs/fix/stair.png`
+
+日志：
+```text
+2026-11-23 14:47:03 INFO  search submit q=state mode=local index=0
+2026-11-23 14:47:03 INFO  search-local -> #0 state index=1 due=600s due_at=14:57:03
+2026-11-23 14:47:03 INFO  accept local index=0 word=state due_at=14:57:03
+2026-11-23 14:47:03 INFO  search close (keep #1 state)
+
+2026-11-23 14:47:12 INFO  search submit q=staircase mode=local index=3162
+2026-11-23 14:47:12 INFO  search-local -> #3162 staircase index=3163 due=600s due_at=14:57:12
+2026-11-23 14:47:12 INFO  accept local index=3162 word=staircase due_at=14:57:12
+2026-11-23 14:47:12 INFO  search close (keep #3163 staircase)
+
+2026-11-23 14:47:20 INFO  search submit q=stair mode=local index=1581
+2026-11-23 14:47:20 INFO  search-local -> #1581 stair index=1582 due=600s due_at=14:57:20
+2026-11-23 14:47:20 INFO  accept local index=1581 word=stair due_at=14:57:20
+2026-11-23 14:47:20 INFO  search close (keep #1582 stair)
+```
+
+补充：用脚本对 3846 条词逐条执行 `Find-LocalExactIndex(word) == i` 与 `Find-LocalBestIndex(word) == i/exact`：
+```text
+exact-self failures=0 best-self failures=0 / 3846
+```
+
+## 3) 本地模糊输入仍可用（不是必须全词匹配）
+
+输入 → 回车 → 正文实际值：
+- `stairc` → `staircase`（词首前缀，index 3162）
+- `state` 的精确命中仍优先于 `statement / statesman / estate` 等候选
+- 截图：`docs/fix/stairc.png`
+
+日志：
+```text
+2026-11-23 14:47:29 INFO  search submit q=stairc mode=local-prefix index=3162
+2026-11-23 14:47:29 INFO  search-local -> #3162 staircase index=3163 due=600s due_at=14:57:29
+2026-11-23 14:47:29 INFO  accept local index=3162 word=staircase due_at=14:57:29
+2026-11-23 14:47:29 INFO  search close (keep #3163 staircase)
+```
+
+## 4) 输入过程零请求
+
+在 fix-3 中慢敲 `case`（4 个字符 × 300 ms），不回车：
+```text
+输入前 lookup request 计数：0
+输入后 lookup request 计数：0
+```
+对应日志只有 `search open`，没有 `lookup request`（见 1a）。真正请求只发生在回车后的 `search submit q=case mode=online`。
+
+## 5) 联网查不到时可见失败（不得静默显示别的词 / 留空）
+
+### 5a. 死代理：HKCU Internet Settings 临时设为 ProxyEnable=1、ProxyServer=127.0.0.1:9
+
+输入 → 回车 → 正文实际值：输入 `case`，回车后正文保留 `decline`，没有变成 `staircase`，也没有留空
+- UIA `SearchHint = "查询失败：查词接口返回内容为空；点放大镜或再按 Enter 重试"`
+- UIA `BannerText = "查词失败：查词接口返回内容为空。正文保留当前词；点放大镜或再按 Enter 重试。"`
+- 截图：`docs/fix/case-deadproxy.png`
+- 测试后已恢复系统代理：`ProxyEnable=0`、`ProxyServer=127.0.0.1:7897`
+
+日志：
+```text
+2026-11-23 14:49:25 INFO  search submit q=case mode=online
+2026-11-23 14:49:25 INFO  lookup request #1 word=case url=https://dict.youdao.com/jsonapi_s?dicts=%7B%22count%22%3A1%2C%22dicts%22%3A%5B%5B%22ec%22%5D%5D%7D&q=case
+2026-11-23 14:49:27 WARN  lookup fail #1 word=case elapsed_ms=2093 reason=查词接口返回内容为空
+```
+
+### 5b. 在线接口确实没有该词：qzxwv
+
+输入 → 回车 → 正文实际值：`qzxwv` → 正文保留 `decline`
+- UIA `SearchHint = "查询失败：未收录该词（接口没有返回中文释义）；点放大镜或再按 Enter 重试"`
+- UIA `BannerText = "查词失败：未收录该词（接口没有返回中文释义）。正文保留当前词；点放大镜或再按 Enter 重试。"`
+- 截图：`docs/fix/notfound.png`
+
+日志：
+```text
+2026-11-23 14:50:10 INFO  search submit q=qzxwv mode=online
+2026-11-23 14:50:10 INFO  lookup request #2 word=qzxwv url=https://dict.youdao.com/jsonapi_s?dicts=%7B%22count%22%3A1%2C%22dicts%22%3A%5B%5B%22ec%22%5D%5D%7D&q=qzxwv
+2026-11-23 14:50:10 WARN  lookup fail #2 word=qzxwv elapsed_ms=339 reason=未收录该词（接口没有返回中文释义）
+```
+
+### 5c. 接口把拼写错误回成别的词：staitcase → 接口返回 vamp，但应用拒绝借用
+
+原始接口（同一 URL，`q=staitcase`）返回的 `ec.word[0].return-phrase` 是 `vamp`，不是用户输入的 `staitcase`。
+应用里的 `ConvertFrom-LookupJson` 会比对 `return-phrase` 与查询词（忽略大小写），不一致就返回 `$null`，所以不会把 `vamp` 静默显示出来。
+
+输入 → 回车 → 正文实际值：`staitcase` → 正文保留 `decline`，没有显示 `vamp`，也没有留空
+- UIA `SearchHint = "查询失败：未收录该词（接口没有返回中文释义）；点放大镜或再按 Enter 重试"`
+- UIA `BannerText = "查词失败：未收录该词（接口没有返回中文释义）。正文保留当前词；点放大镜或再按 Enter 重试。"`
+- 截图：`docs/fix/typo-staitcase.png`
+
+日志：
+```text
+2026-11-23 14:58:43 INFO  search submit q=staitcase mode=online
+2026-11-23 14:58:43 INFO  lookup request #1 word=staitcase url=https://dict.youdao.com/jsonapi_s?dicts=%7B%22count%22%3A1%2C%22dicts%22%3A%5B%5B%22ec%22%5D%5D%7D&q=staitcase
+2026-11-23 14:58:43 WARN  lookup fail #1 word=staitcase elapsed_ms=308 reason=未收录该词（接口没有返回中文释义）
+```
+
+## 6) 数据未改：wordlist.json 仍 3846 条，内容与重新拉取的源逐字节一致
+
+重新从 `https://raw.githubusercontent.com/ericffu/cihua-story-cards/main/assets/vocabulary/cet4.json` 拉取源文件，与
+`C:\Users\86135\AppData\Local\WordTick\wordlist.json`、两个隔离目录里的 `wordlist.json` 比较：
+```text
+源文件：            bytes=429507 count=3846 total=3846 raw_sha256=215efe7fbb0c6541...
+正式数据目录：      bytes=429507 count=3846 total=3846 raw_sha256=215efe7fbb0c6541...
+fix-3 隔离目录：    bytes=429507 count=3846 total=3846 raw_sha256=215efe7fbb0c6541...
+fix-4 隔离目录：    bytes=429507 count=3846 total=3846 raw_sha256=215efe7fbb0c6541...
+words 规范化 SHA-256（四份相同）=
+838b96bfe11202745b61904346787f7ab6e9e58ac4c52d71465e7580b788e134
+```
+四个文件的 `words` 数组逐条相同；`total=3846`，`wordlist.json` 未被人工增删。
+本地表里没有 `case`，只有 `staircase`；`case` 现在会走在线词条。
+
+## 截图索引
+
+| 场景 | 截图 |
+| --- | --- |
+| 输入 case 未回车（0 请求，正文仍 decline） | `docs/fix/case-typed.png` |
+| case 回车（在线词直接落正文） | `docs/fix/Case-enter.png` |
+| Case 回车（缓存命中） | `docs/fix/Case-cache.png` |
+| state 精确命中 | `docs/fix/state.png` |
+| staircase 精确命中 | `docs/fix/staircase.png` |
+| stair 精确命中 | `docs/fix/stair.png` |
+| stairc 前缀模糊命中 staircase | `docs/fix/stairc.png` |
+| 死代理 case 失败 | `docs/fix/case-deadproxy.png` |
+| 在线查不到 qzxwv 失败 | `docs/fix/notfound.png` |
+| 拼写错误 staitcase（接口回 vamp）也显示失败，不借用别的词 | `docs/fix/typo-staitcase.png` |

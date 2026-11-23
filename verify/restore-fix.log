@@ -1,0 +1,86 @@
+# WordTick「双击打不开」诊断 / 修复（2026-11-23）
+
+## 现象与根因
+
+正式实例没有崩，也没有退出：
+
+```text
+pid=14680
+CommandLine="powershell.exe" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\Users\86135\WordTick\WordTick.ps1"
+window: title=WordTick visible=true iconic=true rect=0,993,158,1019 size=158x26
+runtime: word=cassette index=3348 paused (log: 11:01:26 pause ... remaining=14.9s)
+```
+
+卡片窗口处于 **最小化** 状态。因为卡片是 `ShowInTaskbar=false` + `WS_EX_TOOLWINDOW`，任务栏没有按钮，最小化后没有入口恢复。
+
+双击快捷方式时：
+
+1. `WordTick.exe` 启动新的 PowerShell 进程；
+2. 新进程按 `Local\WordTick-<md5(DataDir)>` 等待单实例 Mutex；
+3. Mutex 已被 pid 14680 持有，新进程走 `if (-not $owned) { exit 0 }` 静默退出；
+4. 旧窗口仍最小化，所以看起来「打不开」。
+
+## 修复
+
+### 1) 新增「二次启动唤回」
+
+`app/WordTick.ps1`：
+
+- 新进程抢不到 Mutex 时，不再只 `exit 0`，而是在同一个 `-DataDir` 写 `restore.request`；
+- 已运行实例的 250ms 定时器检测到该文件后删除它，并执行：
+  `Show()` → 若 `WindowState=Minimized` 则设为 `Normal` → `Topmost=true` → `Activate()`；
+- 日志写 `restore requested by second launch`。
+
+### 2) 当前正式实例已手工恢复
+
+诊断时执行 `ShowWindow(hwnd, SW_RESTORE)`：
+
+```text
+before iconic=True
+after  iconic=False
+physical rect=1987,21,2557,387 size=570x366
+UIA WordText=cassette
+UIA CountdownText=已暂停 · 剩 15s
+```
+
+截图：`docs/fix/restored-cassette.png`（正文 `cassette`，右上角「继续」，底部「已暂停 · 剩 15s」）。
+
+## 隔离验收（fix-6）
+
+```text
+DataDir: C:\Users\86135\AppData\Local\Temp\WordTick-fix-6
+pid=4172
+```
+
+步骤与结果：
+
+1. 启动后 `place` 到 `1987,900`，窗口 `iconic=false`；
+2. 用 `ShowWindow(hwnd, SW_MINIMIZE=6)` 最小化：
+   ```text
+   iconic=True rect=0,993,158,1019 size=158x26
+   ```
+3. 用同一个 `-DataDir` 再启动一次（模拟双击快捷方式）：
+   - 新进程发现 Mutex 被占用，写 `restore.request` 后退出；
+   - 已运行实例的定时器消费该文件；
+   - `restore.request` 已不存在；
+   - 日志出现：
+     ```text
+     2026-11-23 15:30:21 INFO  restore requested by second launch
+     ```
+   - 窗口状态：
+     ```text
+     iconic=false rect=1325,600,1705,844 size=380x244
+     ```
+     （非 DPI-aware 坐标；对应物理 `1987,900` 附近）
+
+## 安装
+
+已重新执行 `install.ps1`：
+
+```text
+仓库 app/WordTick.ps1  SHA-256 = 9cfb3028623f80044d6dc8837e2796f164674cd379f6564d6c675816e0821242
+安装 WordTick.ps1    SHA-256 = 9cfb3028623f80044d6dc8837e2796f164674cd379f6564d6c675816e0821242
+逐字节相同（含 UTF-8 BOM）
+```
+
+注意：正在运行的 pid 14680 是 10:53:40 启动的旧进程，内存里仍是旧代码；它现在已经被恢复为可见，可以继续用。要让「二次启动唤回」和查询修复都生效，需要重启一次 WordTick（✕ 后双击快捷方式）。暂停状态只存内存，重启会恢复倒计时，这是原有行为。

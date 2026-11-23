@@ -214,12 +214,13 @@ cd /path/to/WordTick && ./start.sh
 ### 放大镜搜索
 
 - 平时只露出放大镜；点一下在卡片内展开「输入框 + 结果区」，不新增窗口 / 进程、不加图片资源。
-- **输入阶段只过滤内存里的 3,846 条四级表**（英文单词或中文释义子串），日志 0 条网络请求。
+- **输入阶段只过滤内存里的 3,846 条四级表**（英文单词或中文释义子串，只作为候选），日志 0 条网络请求。
 - **按 Enter 才查询**，顺序固定：
   1. 本地精确单词（不区分大小写）→ 直接接受，0 请求；
-  2. 否则本地子串命中 → 接受第一条，仍 0 请求；
-  3. 本地一条都没有且是英文单词 → 走上面的在线查词接口；否则提示只支持英文单词。
-- 在线结果先以一行「单词 / 音标 / 释义」出现；按 Enter 或点这一行接受，正文换成该词，60 秒从接受时刻重算。
+  2. 否则本地**词首前缀**（`stair` → `stair` / `stairc` → `staircase`）→ 接受最短候选，仍 0 请求；
+  3. 否则本地释义子串（中文）→ 接受第一条，仍 0 请求；
+  4. 词内子串只作为输入候选，不自动接受（`case` 不会命中 `staircase`）；英文单词走在线查词；否则提示只支持英文单词。
+- 在线查词成功后**一次 Enter 直接把该词落到正文**（音标 / 释义来自在线词条），60 秒从接受时刻重算；失败时正文保留原词，搜索框不收起，显示「查询失败：原因」。
 - **在线词不进轮换**：展示满 60 秒后回到接受时四级游标的下一个四级词；`next_index` 不会被写成在线词。排名区固定 `COCA 未收录 · 在线词`。
 - **上一个 / 下一个**始终在完整 3,846 条四级表里按索引 ∓1 循环；手动点后 60 秒从点击时刻重算。当前展示在线词时，它们按背后的四级游标切换。
 - **收起**：Esc 或再点放大镜。收起不调用 `Show-Word`，正文保持收起前的当前词（不是第一条结果）。实测展开 / 收起：物理矩形 `1987,3,2557,369 → 507 → 369`，`runtime.json` `left=1325 top=2`、高度 `244 → 336 → 244`，±0 px；正文 `exposure` 不变。
@@ -229,9 +230,11 @@ cd /path/to/WordTick && ./start.sh
 - **词表未就绪**（无缓存且离线）时，三个新控件与「暂停」一起禁用；词表就绪后一起启用。
 - **图标全部 XAML 矢量**：放大镜 = 圆环 + 45° 斜向手柄；◀ / ▶ = 边长 10、底边高 8.660 的等边三角形，外接框同为 8.66×10，互为左右镜像。
 
-| 本地搜索（慢敲 7 个字符，0 请求） | 在线查词结果（1 条请求） | 接受在线词 |
+| 慢敲 `case`（不回车，0 请求） | 回车后在线词直接落正文 | 本地精确 / 前缀 |
 | --- | --- | --- |
-| ![本地搜索](docs/16-search-typing.png) | ![在线结果](docs/20-online-result.png) | ![接受](docs/21-online-accepted.png) |
+| ![输入 case](docs/fix/case-typed.png) | ![case 在线](docs/fix/Case-enter.png) | ![stairc](docs/fix/stairc.png) |
+
+> 2026-11-23 修复：`case` 不再被 `staircase` 的词内子串劫持；本地精确 > 词首前缀 > 释义子串，词内子串只作为候选。在线查词成功后一次 Enter 直接落正文。验收见 [`verify/search-fix.log`](verify/search-fix.log)。
 
 | 展开搜索（正文仍是 `quote`，第一条结果却是 `drug`） | 收起后正文仍是 `quote`，矩形复原 |
 | --- | --- |
@@ -243,6 +246,7 @@ cd /path/to/WordTick && ./start.sh
 - **上一个 / 下一个**：右下角 ◀ / ▶，按完整 3,846 条四级表索引 ∓1 循环，倒计时从点击时刻重算。
 - **拖动**：在卡片空白处（输入框 / 结果区 / 按钮以外）按住左键拖（光标是四向箭头）。
 - **暂停 / 继续**：右上角「暂停」；再按「▶ 继续」按剩余时间接着走。
+- **二次启动唤回**：卡片已在运行（同一 `-DataDir`）时再双击快捷方式，不静默退出；新进程会写 `restore.request`，已运行实例在下一个 tick 把最小化 / 被挡住的卡片恢复并置顶，日志 `restore requested by second launch`。验收见 [`verify/restore-fix.log`](verify/restore-fix.log)。
 - **退出**：右上角「退出 ✕」；或右键卡片 →「退出 WordTick」；或搜索未展开且窗口有焦点时按 `Esc`。
 - **置顶**：`Topmost`，始终在最前面；不占任务栏；三个新按钮点击不激活窗口（`ShowActivated=False` + `MA_NOACTIVATE`），点输入框 / 正文才激活。
 
@@ -315,7 +319,8 @@ WordTick.exe -DataDir "C:\some\dir"      # 换数据目录（也便于隔离测�
 | 放大镜展开 / 收起不改正文、不改 Left/Top、矩形复原 | ✅ 展开前/后物理 `1987,3,2557,369 → 507 → 369`，`runtime.json` `left=1325 top=2`，高度 `244→336→244`；正文 `exposure` 不变；截图 `quote` 同样展开/收起，第一条结果是 `drug` 但正文仍是 `quote` | `docs/18-search-expanded.png`、`docs/19-search-collapsed.png`；`verify/search-accept.log` 第 2 段 |
 | 慢敲 `abandon` 逐字符期间 0 请求 | ✅ 7 个字符 × 400 ms；UIA `SearchBox value=abandon focused=true`，正文仍是 `decline`；日志 0 条 `lookup request` | `docs/16-search-typing.png`；`verify/search-accept.log` 第 1 段 |
 | 搜表内词 `abandon` → 0 请求、正文命中 | ✅ `search submit q=abandon mode=local index=1136`；0 条 `lookup request`；正文 `abandon`，Meta `COCA #2182 · 1137/3846`；面板收起 | `docs/17-local-hit.png`；`verify/search-accept.log` 第 1 段 |
-| 搜表外词 `zyzzyva` → 恰好 1 条请求、真实释义、COCA 未收录 | ✅ `lookup request #1 word=zyzzyva`；`lookup ok ... elapsed_ms=1921 phonetic='zizəvə translation=n. 象鼻虫`；正文 `zyzzyva`、音标 `/'zizəvə/`、释义 `n. 象鼻虫`，Meta `COCA 未收录 · 在线词`；点结果接受 | `docs/20-online-result.png`、`docs/21-online-accepted.png`；`verify/search-accept.log` 第 3 段 |
+| 搜表外词 `zyzzyva` → 恰好 1 条请求、真实释义、COCA 未收录 | ✅ `lookup request #1 word=zyzzyva`；`lookup ok ... elapsed_ms=1921 phonetic='zizəvə translation=n. 象鼻虫`；正文 `zyzzyva`、音标 `/'zizəvə/`、释义 `n. 象鼻虫`，Meta `COCA 未收录 · 在线词`；点结果接受（旧版两步接受） | `docs/20-online-result.png`、`docs/21-online-accepted.png`；`verify/search-accept.log` 第 3 段 |
+| 修复后：`case` 一次 Enter 落正文，不被 `staircase` 劫持；本地精确 / 前缀 0 请求 | ✅ `case`：`search submit q=case mode=online` → `lookup ok word=case` → 正文 `case`；`state` / `staircase` / `stair` → `mode=local`；`stairc` → `mode=local-prefix index=3162 = staircase`；输入 3 个字符期间 0 条 `lookup request` | `docs/fix/Case-enter.png`、`docs/fix/case-typed.png`、`docs/fix/state.png`、`docs/fix/staircase.png`、`docs/fix/stair.png`、`docs/fix/stairc.png`；`verify/search-fix.log` |
 | 在线词 60 秒后回原游标的下一个四级词 | ✅ 接受 `zyzzyva` cursor=#1138 next=#1139，21:57:53 → `switch from-online -> #1138 tension` 21:58:53；日志时间差 **60.0 s**；正文 `tension`，Meta `#1139/3846` | `docs/22-online-after-60s.png`；`verify/search-accept.log` 第 3 段 |
 | 断网查询：Banner 出原因、正文不变、放大镜可重试 | ✅ 系统代理临时指向 `127.0.0.1:9`：`lookup fail #2 ... reason=查词接口返回内容为空`，Banner 红字，搜索框不收起，正文仍 `saving`；恢复后点放大镜 `search retry` → `lookup ok #3 elapsed_ms=304`；再接受 `quokka` | `docs/23-offline-fail.png`、`docs/24-offline-retry.png`；`verify/search-accept.log` 第 4 段 |
 | 连点下一个 10 次 + 上一个 10 次回到起始词 | ✅ UIA：起始 `bend` `COCA #2194 · 1145/3846` → 10 次 next 后 `atmosphere` `1155/3846` → 10 次 prev 后 `bend` `1145/3846`；日志 20 条 `next`/`prev` | `docs/25-prevnext-cycle.png`；`verify/search-accept.log` 第 5 段 |

@@ -73,6 +73,11 @@ if (-not $AllowMultiple) {
     try { $owned = $script:mutex.WaitOne(0) }
     catch [System.Threading.AbandonedMutexException] { $owned = $true }
     if (-not $owned) {
+        # 二次启动：卡片可能被最小化 / 被别的窗口挡住，而它不在任务栏。
+        # 不要静默退出：给已运行实例留一个恢复请求，由它在下一个 tick 把卡片唤回来。
+        try {
+            [System.IO.File]::WriteAllText((Join-Path $DataDir 'restore.request'), [DateTimeOffset]::UtcNow.ToString('o'), $script:utf8)
+        } catch { }
         exit 0
     }
 }
@@ -799,23 +804,64 @@ function Find-LocalExactIndex([string]$Word) {
     return -1
 }
 
-# 本地子串命中（英文单词 / 中文释义），只查内存表。
+# 回车时可以直接落到本地词：精确 > 词首前缀 > 释义子串。
+# 词内子串（例如 case 命中 staircase 里的 case）只作为输入阶段的候选，不能自动接受：
+# 它多半只是另一个词的一部分，真正的单词应该交给在线词条。
+function Find-LocalBestIndex([string]$Query) {
+    $q = $Query.Trim()
+    if (-not $q) { return [pscustomobject]@{ index = -1; kind = '' } }
+
+    $exact = Find-LocalExactIndex $q
+    if ($exact -ge 0) { return [pscustomobject]@{ index = $exact; kind = 'exact' } }
+
+    # 词首前缀：取最短候选（最接近完整单词）；同长度按表内顺序，结果稳定。
+    $best = -1
+    $bestLen = [int]::MaxValue
+    for ($i = 0; $i -lt $script:words.Count; $i++) {
+        $w = [string]$script:words[$i].word
+        if ($w.StartsWith($q, [StringComparison]::OrdinalIgnoreCase) -and $w.Length -lt $bestLen) {
+            $best = $i
+            $bestLen = $w.Length
+        }
+    }
+    if ($best -ge 0) { return [pscustomobject]@{ index = $best; kind = 'prefix' } }
+
+    # 释义子串：保留「输入楼梯选中 stair」这类中文本地查询。
+    for ($i = 0; $i -lt $script:words.Count; $i++) {
+        $t = [string]$script:words[$i].translation
+        if ($t.IndexOf($q, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            return [pscustomobject]@{ index = $i; kind = 'translation' }
+        }
+    }
+    return [pscustomobject]@{ index = -1; kind = '' }
+}
+
+# 输入阶段的本地候选（只查内存，不发请求）。排序：精确 < 词首前缀 < 词内子串 < 释义子串；
+# 同分时短词优先，再按表内顺序。
 function Find-LocalHits([string]$Query, [int]$Limit = 40) {
-    $hits = New-Object System.Collections.ArrayList
-    $total = 0
+    $matched = New-Object System.Collections.ArrayList
     $q = $Query.Trim()
     if (-not $q) { return [pscustomobject]@{ total = 0; hits = @() } }
     for ($i = 0; $i -lt $script:words.Count; $i++) {
         $item = $script:words[$i]
         $w = [string]$item.word
         $t = [string]$item.translation
-        if ($w.IndexOf($q, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
-            $t.IndexOf($q, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
-            $total++
-            if ($hits.Count -lt $Limit) { [void]$hits.Add($i) }
+        $score = 99
+        if ([string]::Equals($w, $q, [StringComparison]::OrdinalIgnoreCase)) { $score = 0 }
+        elseif ($w.StartsWith($q, [StringComparison]::OrdinalIgnoreCase)) { $score = 1 }
+        elseif ($w.IndexOf($q, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $score = 2 }
+        elseif ($t.IndexOf($q, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $score = 3 }
+        if ($score -lt 99) {
+            [void]$matched.Add([pscustomobject]@{ i = $i; score = $score; len = $w.Length })
         }
     }
-    return [pscustomobject]@{ total = $total; hits = @($hits) }
+    $sorted = @($matched | Sort-Object score, len, i)
+    $hits = New-Object System.Collections.ArrayList
+    foreach ($m in $sorted) {
+        if ($hits.Count -ge $Limit) { break }
+        [void]$hits.Add([int]$m.i)
+    }
+    return [pscustomobject]@{ total = $sorted.Count; hits = @($hits) }
 }
 
 function Set-SearchHint([string]$Text) {
@@ -908,10 +954,17 @@ function Update-SearchResults {
     }
 
     $script:searchState = 'local'
+    $best = Find-LocalBestIndex $q
+    if ($best.index -lt 0) {
+        # 只有词内子串候选（如 case -> staircase）：可以点选，但 Enter 不自动接受，改走在线词条。
+        Set-SearchHint ('本地只有 {0} 条近似条目（不联网）；按 Enter 联网查词「{1}」' -f $r.total, $q)
+        return
+    }
+    $bestWord = [string]$script:words[[int]$best.index].word
     if ($r.total -gt 40) {
-        Set-SearchHint ('本地命中 {0} 条，显示前 40 条（不联网）：Enter 选第一条，或点下面结果' -f $r.total)
+        Set-SearchHint ('本地命中 {0} 条，显示前 40 条（不联网）：Enter 选「{1}」，或点下面结果' -f $r.total, $bestWord)
     } else {
-        Set-SearchHint ('本地命中 {0} 条（不联网）：Enter 选第一条，或点下面结果' -f $r.total)
+        Set-SearchHint ('本地命中 {0} 条（不联网）：Enter 选「{1}」，或点下面结果' -f $r.total, $bestWord)
     }
     foreach ($i in $r.hits) {
         $item = $script:words[$i]
@@ -919,7 +972,7 @@ function Update-SearchResults {
     }
 }
 
-# 按 Enter：先本地（精确匹配优先，其次第一条子串命中），本地没有才联网。
+# 按 Enter：先本地（精确 → 词首前缀 → 释义子串），本地没有才联网。
 function Submit-Search {
     if (-not $script:searchOpen) { return }
     if ($script:searchState -eq 'loading') { return }
@@ -934,17 +987,13 @@ function Submit-Search {
     }
     $script:searchQuery = $q
 
-    $exact = Find-LocalExactIndex $q
-    if ($exact -ge 0) {
-        Add-Log 'INFO' ("search submit q={0} mode=local index={1}" -f $q, $exact)
-        Accept-LocalWord $exact
-        return
-    }
-    $r = Find-LocalHits $q 1
-    if ($r.total -gt 0) {
-        $idx = [int]$r.hits[0]
-        Add-Log 'INFO' ("search submit q={0} mode=local-first index={1}" -f $q, $idx)
-        Accept-LocalWord $idx
+    $local = Find-LocalBestIndex $q
+    if ($local.index -ge 0) {
+        $mode = 'local'
+        if ($local.kind -eq 'prefix') { $mode = 'local-prefix' }
+        elseif ($local.kind -eq 'translation') { $mode = 'local-translation' }
+        Add-Log 'INFO' ("search submit q={0} mode={1} index={2}" -f $q, $mode, $local.index)
+        Accept-LocalWord ([int]$local.index)
         return
     }
     if ($q.Length -gt 40 -or $q -notmatch '^[A-Za-z][A-Za-z''\-]*$') {
@@ -982,6 +1031,7 @@ function Start-Lookup {
             if ($cached.ok) {
                 Add-Log 'INFO' ("lookup cache-hit word={0}" -f $cached.word)
                 Show-LookupResult $cached
+                Accept-OnlineWord
             } else {
                 Add-Log 'INFO' ("lookup cache-fail word={0} reason={1}" -f $Word, $cached.error)
                 Show-LookupFailure $cached.error
@@ -1153,7 +1203,12 @@ function Poll-Lookup {
     Add-Log 'INFO' ("lookup ok #{0} word={1} elapsed_ms={2} phonetic={3} translation={4}" -f $id, $entry.word, $elapsed, $entry.phonetic, $entry.translation)
     $current = ''
     try { $current = ([string]$script:ui.SearchBox.Text).Trim() } catch { }
-    if ($script:searchOpen -and $current -ieq $w) { Show-LookupResult $entry }
+    if ($script:searchOpen -and $current -ieq $w) {
+        Show-LookupResult $entry
+        # 在线词条就是用户按 Enter 查的那个词：一次 Enter 直接落到正文。
+        # 失败路径不关闭搜索面板，仍显示「查询失败：原因」。
+        Accept-OnlineWord
+    }
 }
 
 function Accept-LocalWord([int]$Index) {
@@ -1759,6 +1814,23 @@ $script:timer.Interval = [TimeSpan]::FromMilliseconds(250)
 $script:timer.Add_Tick({
     try {
         $now = [DateTimeOffset]::UtcNow
+
+        # 0) 二次启动请求：现有实例可能被最小化 / 被挡住，卡片又不在任务栏；在这里恢复。
+        $restorePath = Join-Path $script:dataDir 'restore.request'
+        if (Test-Path $restorePath) {
+            try { Remove-Item -Force $restorePath -ErrorAction SilentlyContinue } catch { }
+            try {
+                $script:win.Show()
+                if ($script:win.WindowState -eq [System.Windows.WindowState]::Minimized) {
+                    $script:win.WindowState = [System.Windows.WindowState]::Normal
+                }
+                $script:win.Topmost = $true
+                [void]$script:win.Activate()
+                Add-Log 'INFO' 'restore requested by second launch'
+            } catch {
+                Add-Log 'WARN' ("restore failed: {0}" -f $_.Exception.Message)
+            }
+        }
 
         # 1) 网络任务推进（并行请求 / 查词都只在主线程读已完成的结果，不阻塞 UI）
         if ($script:fetchState -eq 'pending') { Poll-Requests }

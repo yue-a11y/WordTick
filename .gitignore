@@ -7,6 +7,7 @@ wordlist.json
 wordlist.meta.json
 state.json
 runtime.json
+restore.request
 wordtick.log*
 
 # 编辑器 / 系统
