@@ -27,7 +27,7 @@ if (-not ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -a
 }
 
 $argLine = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $scriptDst +
-           '" -DataDir "' + $DataDir + '" -IntervalSeconds ' + $IntervalSeconds
+           '" -DataDir "' + $DataDir + '" -AllowMultiple -IntervalSeconds ' + $IntervalSeconds
 $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $argLine -PassThru -WindowStyle Hidden
 Start-Sleep -Milliseconds 400
 

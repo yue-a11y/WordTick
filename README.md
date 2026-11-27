@@ -132,7 +132,7 @@ cd /path/to/WordTick && ./start.sh
 
 ## 换词进度：持久化
 
-- `%LOCALAPPDATA%\WordTick\state.json` 存 `next_index`，**每次换词后立即原子写入**（临时文件 + 覆盖）。
+- `%LOCALAPPDATA%\WordTick\state.json` 存 `next_index`，**每次换词后立即原子写入**（临时文件 + `MoveFileEx` 原子改名；读者不会读到空 / 半写内容）。
 - 关闭时再写一次；重开时从 `next_index` 开始，**不是回到第一个词**。
 - 词表条数变化时按取模处理，不会越界。
 - 现在内存里始终加载**完整 3,846 条**四级词表（搜索 / 上一个 / 下一个要覆盖全部词条）；自动轮换仍跳过词频前 2,000 名的超基础词，所以轮换序列仍是原来的 2,832 条、顺序不变。
@@ -261,10 +261,12 @@ app/WordTick.ico     程序图标（编译进 exe，桌面快捷方式也用它�
 install.ps1          安装：构建 → 装进固定目录 → 建桌面快捷方式（回读校验）
 start.sh             WSL 一键（安装 + 启动）
 verify/win.ps1       验收辅助：DPI-aware 截图 / 找窗口 / 拖动 / 点击 / UIA / 键盘输入 / 前台 / 任务栏
-verify/start.ps1     验收辅助：隔离实例启动（唯一 DataDir；打印 pid / Path / CommandLine）
+verify/start.ps1     验收辅助：隔离实例启动（唯一 DataDir + -AllowMultiple；打印 pid / Path / CommandLine）
 verify/proc.ps1      验收辅助：按 CommandLine + 唯一 Tag 确认身份后按 pid 停止
 verify/pause-accept.log   暂停验收的日志摘录（在线 / 离线 / 暂停中退出（✕/Esc/右键）重开）
 verify/search-accept.log  搜索 / 在线查词 / 前后切换 / 退出重开 / 迁移的日志摘录
+verify/search-fix.log     查询修复验收（case 不被 staircase 劫持；一次 Enter 落正文）
+verify/restore-fix.log    「双击打不开」诊断与二次启动唤回验收
 docs/*.png           本机实测截图
 ```
 

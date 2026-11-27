@@ -38,6 +38,22 @@ internal static class WordTickLauncher
     private static string Quote(string value)
     {
         if (value == null) { value = string.Empty; }
-        return "\"" + value.Replace("\"", "\\\"") + "\"";
+        // CommandLineToArgvW 规则：引号前的反斜杠要翻倍，引号本身要转义；
+        // 收尾引号前的反斜杠同样翻倍，否则结尾的 \ 会把收尾引号变成字面引号，
+        // 让 -DataDir "C:\dir\" 这类参数吞掉后面的开关。
+        StringBuilder sb = new StringBuilder();
+        sb.Append('"');
+        int slashes = 0;
+        foreach (char c in value)
+        {
+            if (c == '\\') { slashes++; continue; }
+            if (c == '"') { sb.Append('\\', slashes * 2 + 1); }
+            else { sb.Append('\\', slashes); }
+            slashes = 0;
+            sb.Append(c);
+        }
+        sb.Append('\\', slashes * 2);
+        sb.Append('"');
+        return sb.ToString();
     }
 }

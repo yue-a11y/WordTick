@@ -37,6 +37,8 @@ public static class WtNative {
     [DllImport("user32.dll")] public static extern int SetWindowLong(IntPtr h, int index, int value);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern bool MoveFileExW(string existing, string replacement, uint flags);
 }
 '@
 [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
@@ -116,6 +118,15 @@ function Read-Text([string]$Path) {
 function Write-Text([string]$Path, [string]$Text) {
     $tmp = "$Path.tmp"
     [System.IO.File]::WriteAllText($tmp, $Text, $script:utf8)
+    # MOVEFILE_REPLACE_EXISTING=1：同卷改名是原子元数据操作，读者要么看到旧文件、
+    # 要么看到新文件，不会读到空 / 半写内容。读者若正拿着不带 FileShare.Delete
+    # 的句柄会短暂失败，重试即可；不在目标存在时降级成 Copy 覆盖（Copy 会占住
+    # 目标文件，读者碰共享冲突，写者自己也可能失败丢进度）。
+    for ($i = 0; $i -lt 40; $i++) {
+        if ([WtNative]::MoveFileExW($tmp, $Path, 1)) { return }
+        Start-Sleep -Milliseconds 5
+    }
+    # 极端兑底（有读者长期占着句柄）：复制 + 覆盖，保证进度不丢。
     [System.IO.File]::Copy($tmp, $Path, $true)
     Remove-Item -Force $tmp -ErrorAction SilentlyContinue
 }
